@@ -1,0 +1,196 @@
+CREATE TABLE devices (
+    device_id device_id_t PRIMARY KEY,
+    first_seen timestamptz NOT NULL DEFAULT now(),
+    hardware_rev text NULL,
+    notes text NULL
+);
+
+CREATE TABLE boots (
+    device_id device_id_t NOT NULL REFERENCES devices,
+    boot_id integer NOT NULL CHECK (boot_id >= 0),
+    is_placeholder boolean NOT NULL DEFAULT false,
+
+    fw text NULL,
+    device_name text NULL,
+    reset_cause text NULL,
+    sample_interval_ms integer NULL CHECK (sample_interval_ms > 0),
+
+    has_ds18b20 boolean NULL,
+    has_dht22 boolean NULL,
+    has_tcs3448 boolean NULL,
+    ds18b20_rom text NULL
+        CONSTRAINT boots_ds18b20_rom_format CHECK (ds18b20_rom ~ '^[0-9a-f]{16}$'),
+    ds18b20_resolution_bits smallint NULL CHECK (ds18b20_resolution_bits BETWEEN 9 AND 12),
+    tcs_smux_mode smallint NULL,
+    tcs_agc boolean NULL,
+
+    led_nir_peak_nm smallint NULL CHECK (led_nir_peak_nm > 0),
+    led_blue_peak_nm smallint NULL CHECK (led_blue_peak_nm > 0),
+    led_vis_peak_nm smallint NULL CHECK (led_vis_peak_nm IS NULL),
+
+    capture_sequence text[] NULL
+        CONSTRAINT boots_capture_sequence_values
+        CHECK (capture_sequence <@ ARRAY['dark', 'nir', 'blue', 'vis']),
+    capture_settle_ms integer NULL CHECK (capture_settle_ms >= 0),
+    capture_on_ms integer NULL CHECK (capture_on_ms >= 0),
+    pio_hz integer NULL CHECK (pio_hz > 0),
+    pio_prog text NULL,
+    pwm_hz integer NULL CHECK (pwm_hz > 0),
+    pwm_sync boolean NULL,
+    sd_total_b bigint NULL CHECK (sd_total_b >= 0),
+    sd_free_b bigint NULL CHECK (sd_free_b >= 0),
+
+    ts_device timestamptz NULL,
+    ts_device_reported timestamptz NULL,
+    ts_quality ts_quality_t NULL,
+    uptime_ms bigint NULL CHECK (uptime_ms >= 0),
+    ts_received timestamptz NULL,
+    source source_t NULL,
+
+    PRIMARY KEY (device_id, boot_id),
+
+    CONSTRAINT boots_sd_free_le_total CHECK (sd_free_b <= sd_total_b),
+
+    CONSTRAINT boots_info_complete CHECK (
+        is_placeholder
+        OR (fw IS NOT NULL
+            AND sample_interval_ms IS NOT NULL
+            AND capture_sequence IS NOT NULL
+            AND ts_device IS NOT NULL
+            AND ts_quality IS NOT NULL
+            AND uptime_ms IS NOT NULL
+            AND ts_received IS NOT NULL
+            AND source IS NOT NULL)
+    )
+);
+
+CREATE TABLE sessions (
+    session_id uuid PRIMARY KEY,
+    is_placeholder boolean NOT NULL DEFAULT false,
+    title text NULL,
+    created_at timestamptz NULL,
+    ts_received timestamptz NOT NULL,
+
+    CONSTRAINT sessions_info_complete CHECK (
+        is_placeholder OR (title IS NOT NULL AND created_at IS NOT NULL)
+    )
+);
+
+CREATE TABLE runs (
+    device_id device_id_t NOT NULL,
+    run_id integer NOT NULL CHECK (run_id >= 0),
+    boot_id integer NOT NULL,
+    session_id uuid NULL REFERENCES sessions,
+    is_placeholder boolean NOT NULL DEFAULT false,
+
+    planned_duration_s integer NULL CHECK (planned_duration_s > 0),
+    start_cmd_id uuid NULL,
+    ts_start timestamptz NULL,
+    ts_quality_start ts_quality_t NULL,
+    uptime_start_ms bigint NULL CHECK (uptime_start_ms >= 0),
+    seq_start integer NULL CHECK (seq_start >= 0),
+
+    stop_cmd_id uuid NULL,
+    ts_end timestamptz NULL,
+    ts_quality_end ts_quality_t NULL,
+    uptime_end_ms bigint NULL CHECK (uptime_end_ms >= 0),
+    seq_end integer NULL CHECK (seq_end >= 0),
+    n_data integer NULL CHECK (n_data >= 0),
+
+    state text NOT NULL DEFAULT 'running',
+    end_reason text NULL,
+    sd_imported_at timestamptz NULL,
+    notes text NULL,
+
+    PRIMARY KEY (device_id, run_id),
+    FOREIGN KEY (device_id, boot_id) REFERENCES boots,
+
+    CONSTRAINT runs_state_end_reason CHECK (
+        (state = 'running' AND end_reason IS NULL)
+        OR (state = 'finished' AND end_reason IN ('duration', 'manual', 'error'))
+        OR (state = 'aborted' AND end_reason = 'aborted')
+    ),
+
+    CONSTRAINT runs_start_complete CHECK (
+        is_placeholder
+        OR (ts_start IS NOT NULL
+            AND ts_quality_start IS NOT NULL
+            AND uptime_start_ms IS NOT NULL
+            AND seq_start IS NOT NULL)
+    ),
+
+    CONSTRAINT runs_end_complete CHECK (
+        state <> 'finished'
+        OR (ts_end IS NOT NULL
+            AND ts_quality_end IS NOT NULL
+            AND uptime_end_ms IS NOT NULL
+            AND seq_end IS NOT NULL
+            AND n_data IS NOT NULL)
+    ),
+
+    CONSTRAINT runs_end_after_start CHECK (uptime_end_ms >= uptime_start_ms),
+
+    CONSTRAINT runs_seq_end_after_start CHECK (seq_end > seq_start),
+
+    CONSTRAINT runs_running_without_end CHECK (
+        state <> 'running'
+        OR (stop_cmd_id IS NULL
+            AND ts_end IS NULL
+            AND ts_quality_end IS NULL
+            AND uptime_end_ms IS NULL
+            AND seq_end IS NULL
+            AND n_data IS NULL)
+    )
+);
+
+CREATE TABLE run_events (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    device_id device_id_t NOT NULL,
+    run_id integer NOT NULL,
+    ts timestamptz NOT NULL DEFAULT now(),
+    old_state text NULL CHECK (old_state IN ('running', 'finished', 'aborted')),
+    new_state text NOT NULL CHECK (new_state IN ('running', 'finished', 'aborted')),
+    trigger text NOT NULL
+        CHECK (trigger IN ('run_start', 'run_end', 'timeout', 'sd_import', 'manual')),
+    source source_t NULL,
+    detail text NULL,
+
+    FOREIGN KEY (device_id, run_id) REFERENCES runs,
+
+    CONSTRAINT run_events_created_by_start CHECK (old_state IS NOT NULL OR trigger = 'run_start'),
+
+    CONSTRAINT run_events_source_matches_trigger CHECK (
+        (trigger IN ('run_start', 'run_end') AND source IS NOT NULL)
+        OR (trigger = 'sd_import' AND source = 'sd')
+        OR (trigger IN ('timeout', 'manual') AND source IS NULL)
+    )
+);
+
+CREATE INDEX run_events_run_ts ON run_events (device_id, run_id, ts);
+
+CREATE TABLE run_tags (
+    tag_id uuid PRIMARY KEY,
+    device_id device_id_t NOT NULL,
+    run_id integer NOT NULL CHECK (run_id >= 0),
+    key text NOT NULL,
+    value text NULL,
+    ts timestamptz NOT NULL,
+    ts_received timestamptz NOT NULL
+);
+
+CREATE INDEX run_tags_run_key_ts ON run_tags (device_id, run_id, key, ts DESC);
+
+CREATE TABLE imports (
+    import_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    file_hash text NOT NULL UNIQUE
+        CONSTRAINT imports_file_hash_format CHECK (file_hash ~ '^[0-9a-f]{64}$'),
+    file_name text NOT NULL,
+    archive_path text NOT NULL,
+    device_id device_id_t NULL REFERENCES devices,
+    imported_at timestamptz NOT NULL DEFAULT now(),
+    status text NOT NULL CHECK (status IN ('complete', 'incomplete', 'failed')),
+    lines_total integer NOT NULL DEFAULT 0 CHECK (lines_total >= 0),
+    lines_ok integer NOT NULL DEFAULT 0 CHECK (lines_ok >= 0),
+    lines_error integer NOT NULL DEFAULT 0 CHECK (lines_error >= 0),
+    lines_duplicate integer NOT NULL DEFAULT 0 CHECK (lines_duplicate >= 0)
+);

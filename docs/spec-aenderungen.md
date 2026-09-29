@@ -1,0 +1,54 @@
+# Offene Änderungen am Nachrichtenschema
+
+Sammelliste der Änderungen, die die Datenpipeline am Nachrichtenschema (Spec) braucht. Das Schema wird in einem separaten Repo aus Pydantic-Modellen erzeugt; `schemas/v2/` in diesem Repo ist nur die generierte Kopie. Die Liste wird während des DB-Aufbaus ergänzt und danach gesammelt im Schema-Repo umgesetzt.
+
+Stand: 2026-09-29, Basis: Schema `v2`
+
+## Zu ändern
+
+| # | Änderung | Grund | Brechend? | Status |
+|---|---|---|---|---|
+| 1 | Neuer Typ `tag` (Details unten) | Tags pro Messreihe, Tabelle `run_tags` ([ADR 0002](adr/0002-rohdaten-db-spalten.md#run_tags)) | nein, neuer Typ | offen |
+| 2 | Neues Topic für `tag` in `topics.py`, Vorschlag `thesis/laptop/tag` | Namensregel: Laptop-Nachrichten an die Pipeline tragen den Absender im Namen | nein | Topic-Name noch bestätigen |
+
+## Zu entscheiden
+
+Die Pipeline braucht diese Änderungen nicht; sie ignoriert die Felder und speichert sie nur im Original (`raw_messages`). Entfernen würde den Vertrag schlanker machen.
+
+| # | Möglicher Eingriff | Hintergrund |
+|---|---|---|
+| A | `session.desc`, `session.setup`, `session.by` entfernen | Werden in der DB nicht gespeichert (ADR 0002, `sessions`) |
+| B | `info.leds[].pin` entfernen | GPIO-Pins stehen in der Firmware-Konfiguration und werden in der DB nicht gespeichert (ADR 0002, `boots`) |
+
+Entfernen ist eine brechende Änderung. Falls es noch keine produktiven Daten mit `v2` gibt, kann `v2` direkt geändert werden, sonst `v3`.
+
+## Details
+
+### 1. Typ `tag`
+
+Vom Laptop (CLI) an die Pipeline, **ohne Pico-Header** (wie `session`, `annotation`). Setzt oder löscht einen Key/Value-Tag an einer Messreihe. Die Pipeline speichert jede Nachricht als Historie; der aktuelle Wert ist der mit dem neuesten `ts`.
+
+| Feld | Typ | Pflicht | Bedeutung |
+|---|---|---|---|
+| `v` | integer | ja | Schema-Version |
+| `k` | `"tag"` | ja | |
+| `id` | string (UUID) | ja | von der CLI erzeugt; die Pipeline verwirft damit QoS-1-Duplikate |
+| `dev` | string, `^[0-9a-f]{16}$` | ja | Pico der Messreihe |
+| `run` | integer ≥ 0 | ja | Messreihe; (`dev`, `run`) identifiziert sie |
+| `key` | string | ja | z. B. `distance` |
+| `value` | string oder `null` | ja (Schlüssel), Wert nullable | `null` löscht den Tag |
+| `ts` | number (Unix-Sekunden UTC) | ja | Zeit auf dem Laptop; bestimmt die Reihenfolge mehrerer Werte zum selben Schlüssel |
+
+Konventionen wie in den übrigen Laptop-Typen: kurze Schlüssel, Beschreibungen auf Englisch, `x-since`, Pflichtschlüssel mit `null` statt optionaler Schlüssel.
+
+Die Pipeline prüft **nicht**, ob die Messreihe existiert (kein Fremdschlüssel): Ein Tag darf vor dem Start-Datensatz der Messreihe ankommen.
+
+### 2. Topic
+
+| Name | Template | QoS | Retained | Sender | Empfänger | Payload |
+|---|---|---|---|---|---|---|
+| `tag` | `thesis/laptop/tag` (Vorschlag) | 1 | nein | laptop | pipeline | `tag` |
+
+## Umsetzung im Schema-Repo
+
+Beim Umsetzen: Modelle ändern, JSON-Schemas und `topics.py` neu erzeugen, Tests mit gültigen und ungültigen Beispielnachrichten ergänzen, danach `schemas/` in dieses Repo kopieren. Anschließend in diesem Repo ADR 0002 und `docs/architecture.md` von „noch nicht im Schema“ auf umgesetzt stellen und diese Liste leeren.

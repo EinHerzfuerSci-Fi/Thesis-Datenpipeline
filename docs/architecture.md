@@ -94,8 +94,9 @@ Eingesetzt wird der Raspberry Pi Pico 2. `ts` wird in ganzen Sekunden übertrage
 | `k` | Inhalt | Schlüssel | Tabelle |
 |---|---|---|---|
 | `cmd` | `act: start` (`dur`, `session`) bzw. `act: stop` (`run`) | `id` (UUID) | `commands` |
-| `session` | Session mit Titel, Beschreibung, Aufbau | `id` (UUID) | `sessions` |
+| `session` | Session mit Titel (`desc`, `setup`, `by` werden nicht gespeichert) | `id` (UUID) | `sessions` |
 | `annotation` | zeitgestempelte Notiz zu Pico, Messreihe oder Session | `id` (UUID) | `annotations` |
+| `tag` | Key/Value-Tag zu einer Messreihe; `value = null` löscht. **Noch nicht im Schema.** | `id` (UUID) | `run_tags` |
 
 Einen eigenen Sync-Typ gibt es nicht; die letzte Synchronisation steht in `tele.ntp`.
 
@@ -124,6 +125,7 @@ Die Topics sind in [`schemas/v2/topics.py`](../schemas/v2/topics.py) definiert (
 | `thesis/<device_id>/cmd/ack` | `ack` | Pico → Pipeline | nein |
 | `thesis/laptop/session` | `session` | Laptop → Pipeline | nein |
 | `thesis/laptop/annotation` | `annotation` | Laptop → Pipeline | nein |
+| `thesis/laptop/tag` (vorgeschlagen, noch nicht in `topics.py`) | `tag` | Laptop → Pipeline | nein |
 
 `all` und `laptop` können nicht mit einer `device_id` kollidieren, weil diese aus 16 Hex-Zeichen besteht.
 
@@ -172,7 +174,7 @@ Die Laptop-CLI (`src/pipeline/control/`) sendet `start`- und `stop`-Befehle übe
 - Jeder Befehl trägt eine eindeutige `id` (UUID). Jeder Pico, der ihn erhält, antwortet mit einem `ack` (`cmd_id`, `res`); bei `thesis/all/cmd` also ein Ack pro Pico. Der `run`-Datensatz nennt die `cmd_id`, die ihn ausgelöst hat.
 - **Befehle werden nie retained gesendet**, sonst würde ein alter Stopp nach einem Reconnect die nächste Messreihe beenden.
 - Der Ingestor schreibt alle Befehle und Acks mit. So ist nachvollziehbar, wer wann gestoppt hat.
-- **Sessions und Annotationen** legt die CLI ebenfalls über MQTT an (Typen `session` und `annotation`). Der Ingestor schreibt sie in die Rohdaten-DB. Die CLI braucht dadurch keinen DB-Zugang, und es bleibt bei einem Schreibweg.
+- **Sessions, Annotationen und Tags** legt die CLI ebenfalls über MQTT an (Typen `session`, `annotation` und `tag`). Der Ingestor schreibt sie in die Rohdaten-DB. Die CLI braucht dadurch keinen DB-Zugang, und es bleibt bei einem Schreibweg.
 
 Später kann ein Control-Service mit REST-API und Web-Oberfläche dazukommen. Das Befehlsformat bleibt dabei gleich.
 
@@ -194,6 +196,7 @@ Später kann ein Control-Service mit REST-API und Web-Oberfläche dazukommen. Da
 - Prüft die Vollständigkeit über das Ende der Messreihe (`n_data`).
 - Toleriert eine abgeschnittene letzte Zeile (Stromausfall): Sie wird verworfen, protokolliert und der Import als „unvollständig“ markiert.
 - Fehlerhafte Zeilen brechen den Import nicht ab. Sie stehen in `raw_messages` mit Fehlervermerk.
+- **Duplikate:** Eine SD-Zeile gilt als Duplikat, wenn ihr Datensatz bereits mit `source = sd` gespeichert ist, also schon aus einer anderen Datei importiert wurde (z. B. eine zweite, längere Kopie derselben Messreihe). Sie wird in `imports.lines_duplicate` gezählt und nicht erneut in die Datentabelle geschrieben. Ein Datensatz, der bereits per MQTT vorliegt, ist **kein** Duplikat: MQTT- und SD-Kopie werden bewusst nebeneinander gespeichert.
 - Setzt nach dem Import `sd_imported_at` der Messreihe.
 
 **Gemeinsamer Kern** (`src/pipeline/common/`)
@@ -244,7 +247,10 @@ stateDiagram-v2
     [*] --> running: Beginn (oder Platzhalter)
     running --> finished: Ende (duration / manual / error)
     running --> aborted: Timeout ohne Ende
+    aborted --> finished: Ende kommt nachträglich (z. B. per SD-Import)
 ```
+
+`state` und `end_reason` passen immer zusammen (`running` ohne Grund, `finished` mit `duration`/`manual`/`error`, `aborted` mit `aborted`); ein `CHECK` in `runs` erzwingt das.
 
 **Verarbeitungsstand:**
 
@@ -262,7 +268,7 @@ Jede Zustandsänderung wird mit Zeitpunkt, altem und neuem Zustand und Auslöser
 | `error` | Fehler auf dem Pico (Sensor, SD voll, …) |
 | `aborted` | von der Pipeline gesetzt, kein Ende der Messreihe empfangen |
 
-Eine abgebrochene Messreihe wird trotzdem ausgewertet, ist aber als solche gekennzeichnet.
+Eine abgebrochene Messreihe wird trotzdem ausgewertet, ist aber als solche gekennzeichnet. Kommt ihr Ende später doch noch an, wird sie auf `finished` korrigiert und mit dem neuen Datenstand erneut ausgewertet.
 
 ## 6. Datenhaltung
 
@@ -292,8 +298,8 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | `boots` | normal | Konfiguration pro Boot (`info`): Firmware, Sensoren, LEDs, Messablauf |
 | `runs` | normal | Messreihen: `state`, `end_reason`, `sd_imported_at`, verweist auf `boots` |
 | `run_events` | normal | Statushistorie der Messreihen |
-| `sessions` | normal | gemeinsam gestartete Messreihen, Versuchsbeschreibung |
-| `run_tags` | normal | Key/Value-Tags pro Messreihe |
+| `sessions` | normal | gemeinsam gestartete Messreihen mit Titel |
+| `run_tags` | normal | Historie der Key/Value-Tags pro Messreihe (aus `tag`), aktueller Stand per View |
 | `annotations` | normal | zeitgestempelte Notizen, in Grafana als Markierungen |
 | `imports` | normal | importierte SD-Dateien mit Hash, Status, Zeilenzahlen |
 | `clock_corrections` | normal | Kopie der Zeitkorrektur-Parameter aus der Ergebnis-DB |
@@ -368,7 +374,12 @@ Der gesamte Stack läuft mit Docker Compose:
 
 ### Migrationen
 
-Das Schema entsteht aus nummerierten SQL-Dateien in `db/raw/migrations/` und `db/results/migrations/` (`001_…sql`, …). Ein kleines Python-Skript wendet sie an und führt den Stand in der Tabelle `schema_migrations`. Die Pipeline-Services starten erst, wenn `migrate` erfolgreich durchgelaufen ist (`service_completed_successfully`). `docker-entrypoint-initdb.d` ist dafür ungeeignet, weil es nur auf ein leeres Volume läuft.
+Das Schema entsteht aus nummerierten SQL-Dateien in `db/raw/migrations/` und `db/results/migrations/` (`001_…sql`, …), nur vorwärts. Ein kleines Python-Skript im Paket `pipeline` wendet sie an:
+
+1. **Bootstrap als Superuser:** `db/raw/bootstrap.sql` (idempotent, außerhalb der Migrationshistorie) legt Extension und Rollen an und macht `migrator` zum Owner der Datenbank; danach setzt das Skript die Passwörter aus `.env`.
+2. **Migrationen als `migrator`:** jede fehlende Datei in einer eigenen Transaktion, Stand und SHA-256 in `schema_migrations`; eine geänderte, bereits angewendete Datei bricht den Lauf ab.
+
+Das Dockerfile kopiert `db/` ins Image (`/app/db`), damit der Service `migrate` ohne eingebundene Volumes auskommt; der Pfad ist im Skript konfigurierbar. Die Pipeline-Services starten erst, wenn `migrate` erfolgreich durchgelaufen ist (`service_completed_successfully`). `docker-entrypoint-initdb.d` ist dafür ungeeignet, weil es nur auf ein leeres Volume läuft. Details in [ADR 0001, E1](adr/0001-rohdaten-db.md#e1-migrationen-eigenes-skript).
 
 ### Rollen der Rohdaten-DB
 
@@ -376,8 +387,8 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 
 | Rolle | Rechte |
 |---|---|
-| `migrator` | Owner aller Objekte, DDL, manuelle Korrekturen |
-| `ingestor` | `INSERT` + `SELECT` auf `raw_messages` und den Datentabellen; `INSERT`/`UPDATE` auf den Metadaten-Tabellen |
+| `migrator` | eigene Rolle, Owner der Datenbank und aller Objekte, DDL, manuelle Korrekturen |
+| `ingestor` | `INSERT` + `SELECT` auf `raw_messages` und den Datentabellen; `UPDATE` nur, wo er Zeilen nachträglich ergänzt (`boots`, `sessions`, `imports`, spaltenweise `runs`); von Hand gepflegte Spalten wie `runs.notes` sind ausgenommen |
 | `evaluator` | `SELECT` überall, Schreibrecht nur auf `clock_corrections` |
 | `grafana_ro` | nur `SELECT` |
 
@@ -385,15 +396,16 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 
 ```
 ├── docs/                    Architektur, ADRs, Diagramme
-├── schemas/v1/              Nachrichtenschema (Vertrag Pico ↔ Pipeline)
+├── schemas/v1/, v2/         Nachrichtenschema (Vertrag Pico ↔ Pipeline), erzeugt im Schema-Repo
 ├── src/pipeline/
 │   ├── common/              Modelle, Parser/Validator, DB-Zugriff, Konfiguration, Metriken
+│   ├── migrate/             Migrationsskript (Bootstrap + SQL-Migrationen)
 │   ├── ingest_mqtt/         MQTT-Ingestor
 │   ├── sd_import/           SD-Importer
 │   ├── evaluation/analyses/ einzelne, versionierte Auswertungen
 │   └── control/             Laptop-CLI
-├── db/raw/migrations/       Schema der Rohdaten-DB
-├── db/results/migrations/   Schema der Ergebnis-DB
+├── db/raw/                  bootstrap.sql + migrations/ der Rohdaten-DB, wird ins Image kopiert
+├── db/results/              bootstrap.sql + migrations/ der Ergebnis-DB, wird ins Image kopiert
 ├── infra/                   mosquitto, grafana, prometheus, chrony, docker
 ├── simulator/               simulierte Picos für Entwicklung und Tests
 ├── tests/                   unit, integration, fixtures
@@ -403,10 +415,8 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 
 ## 10. Offene Punkte
 
-- Nachrichtenschema `v1` im Detail festlegen, inkl. `seq`-Scopes und der Typen `session`/`annotation`
-- Topic-Namen für `session` und `annotation` festlegen
-- Spalten der Rohdaten-Tabellen festlegen, Chunk-Intervalle bestimmen
-- Datenbankschema der Ergebnis-DB ausarbeiten
+- Datenbankschema der Ergebnis-DB ausarbeiten, inkl. Umrechnung der TCS3448-Rohcounts
+- Migrationen und Migrationsskript umsetzen; Dockerfile (`db/` ins Image), `.dockerignore`-Kommentar
 - `compose.yaml`: Service `migrate`, eigene DB-Zugangsdaten pro Dienst
 - Konkrete Auswertungen und Fehlerrechnung definieren
 - Entscheidung Pico-Firmware: eigenes Repo oder `firmware/` in diesem Repo

@@ -45,8 +45,8 @@ Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Be
 | `boots` | normal | Konfiguration pro Boot aus `info` |
 | `runs` | normal | Messreihen |
 | `run_events` | normal | Statushistorie der Messreihen |
-| `sessions` | normal | gemeinsam gestartete Messreihen, Versuchsbeschreibung |
-| `run_tags` | normal | Key/Value-Tags pro Messreihe |
+| `sessions` | normal | gemeinsam gestartete Messreihen mit Titel |
+| `run_tags` | normal | Historie der Key/Value-Tags pro Messreihe |
 | `annotations` | normal | zeitgestempelte Notizen |
 | `imports` | normal | importierte SD-Dateien |
 | `clock_corrections` | normal | Kopie der Korrekturparameter aus der Ergebnis-DB |
@@ -147,6 +147,8 @@ Jede Statusänderung wird in `run_events` mit Zeitpunkt, altem/neuem Zustand und
 | Getrennte Felder ohne Historie | Schlanker, verliert den Verlauf. |
 | Ein Statusfeld (bisherige Doku) | Einfach. Kann „ausgewertet, aber SD offen“ nicht darstellen; die Auswertung müsste in die Rohdaten-DB schreiben. |
 
+**(angepasst durch ADR 0002)** `state` und `end_reason` werden per `CHECK` konsistent gehalten. Eine Messreihe, die auf `aborted` gesetzt wurde und deren Ende später doch ankommt (z. B. per SD-Import), wird auf `finished` korrigiert; `run_events` behält den Zwischenstand.
+
 ### B2. Fremdschlüssel auf `runs` mit Platzhaltern
 
 Die Datentabellen verweisen per FK auf `runs (device_id, run_id)`. Trifft eine unbekannte `run_id` ein (z. B. der `run`-Start per MQTT verloren), legt der Ingestor eine Platzhalter-Messreihe an; ein späterer Start-Datensatz (etwa von SD) ergänzt sie.
@@ -162,8 +164,8 @@ Bei `telemetry`, `alerts`, `errors`, `logs` ist `run_id` optional; der FK greift
 
 ### B3. Sessions, Tags und Annotationen
 
-- **`sessions`**: gemeinsam gestartete Messreihen, mit Beschreibung, Aufbau, Notizen; `runs.session_id` verweist darauf
-- **`run_tags`**: Key/Value-Paare pro Messreihe (n : m), z. B. `distance=5m`, `firmware=v2`
+- **`sessions`**: gemeinsam gestartete Messreihen mit Titel; `runs.session_id` verweist darauf. **(angepasst durch ADR 0002)** Beschreibung, Aufbau und Urheber werden nicht gespeichert.
+- **`run_tags`**: Key/Value-Paare pro Messreihe (n : m), z. B. `distance=5m`, `firmware=v2`. **(angepasst durch ADR 0002)** Die CLI sendet sie als eigenen Nachrichtentyp `tag`; die Tabelle ist eine Historie (aktueller Wert per View, `value = null` löscht), ohne FK auf `runs`.
 - **`annotations`**: zeitgestempelte Notizen mit optionalem Bezug auf Pico, Messreihe oder Session; Grafana zeigt sie als Markierungen in Zeitreihen
 
 | Teilfrage | Gewählt | Verworfen und warum |
@@ -329,12 +331,53 @@ Nummerierte SQL-Dateien in `db/raw/migrations/` (`001_…sql`, …), angewendet 
 
 `docker-entrypoint-initdb.d` ist kein Ersatz, es läuft nur auf ein leeres Volume.
 
+**Ablage:** SQL-Dateien in `db/raw/migrations/` und `db/results/migrations/`, das Skript im Paket `pipeline` (z. B. `src/pipeline/migrate/`). Das Dockerfile kopiert `db/` in der letzten Stufe ins Image (`/app/db`); das Skript bekommt den Pfad konfigurierbar (lokal `./db`, im Container `/app/db`).
+
+| Variante | Tradeoff |
+|---|---|
+| **`db/` ins Image kopieren** ✅ | Image ist in sich vollständig, Migrationen passen zur Image-Version; `db/` bleibt ein eigener Ordner neben `src/`. Eine Zeile mehr im Dockerfile, Pfad muss konfigurierbar sein. |
+| SQL-Dateien als Paketdaten in `src/pipeline/`, gelesen per `importlib.resources` | Automatisch im Image, gleicher Pfad lokal und im Container. `db/` würde überflüssig; Einbindung von Nicht-Python-Dateien durch `uv_build` wäre zu prüfen. |
+| `db/` per Volume in den `migrate`-Service einbinden | Keine Image-Änderung, Änderungen ohne Neubau verfügbar. Image allein kann die DB nicht anlegen; Image- und Migrationsversion können auseinanderlaufen. |
+
+**Ablauf des Skripts in zwei Phasen:**
+
+1. **Bootstrap als Superuser** (`POSTGRES_USER`), bei jedem Lauf:
+   - führt `db/raw/bootstrap.sql` aus (bzw. `db/results/bootstrap.sql`): `CREATE EXTENSION IF NOT EXISTS timescaledb`, Rollen mit `LOGIN` anlegen, falls sie fehlen (`DO`-Blöcke, da es kein `CREATE ROLE IF NOT EXISTS` gibt), `migrator` zum Owner der Datenbank machen (seit PostgreSQL 15 darf sonst nur der DB-Owner in `public` anlegen).
+   - setzt danach die Passwörter aus `.env` per `ALTER ROLE … PASSWORD …` (Python, da SQL `.env` nicht lesen kann).
+   - `bootstrap.sql` liegt **außerhalb** von `migrations/`, läuft nicht über `schema_migrations`, muss idempotent sein und darf sich ändern.
+2. **Migrationen als `migrator`**: jede fehlende Datei in einer eigenen Transaktion, zusammen mit dem Eintrag in `schema_migrations` (Dateiname, SHA-256, Zeitpunkt). Ein Advisory Lock verhindert parallele Läufe. Die erste Migration `001_base.sql` enthält Domains (`device_id_t`, `source_t`, `ts_quality_t`), `USAGE` auf `public` und Default Privileges; Extension und Rollen stehen dort nicht, weil `migrator` sie nicht anlegen darf.
+
+| Variante für den Bootstrap | Tradeoff |
+|---|---|
+| **Eigene SQL-Datei `bootstrap.sql`** ✅ | Das ganze Schema inklusive Rollen ist als SQL lesbar. Datei muss idempotent sein und läuft außerhalb der Migrationshistorie. |
+| Bootstrap komplett im Python-Skript | Ein Ort für alles mit Superuser-Rechten; Rollen stehen dann im Code statt bei den SQL-Dateien. |
+
+Rollen gelten pro PostgreSQL-Server. Rohdaten- und Ergebnis-DB laufen in getrennten Containern und haben daher je einen eigenen Bootstrap mit eigenen Rollen. `migrator` braucht weder `SUPERUSER` noch `CREATEDB` oder `CREATEROLE`.
+
+**Nur vorwärts:**
+
+| Variante | Tradeoff |
+|---|---|
+| **Nur vorwärts** ✅ | Einfach; Korrekturen sind eine neue Migration, die Historie bleibt nachvollziehbar. Eine bereits angewendete Datei darf sich nie ändern; das Skript bricht bei abweichender Prüfsumme ab. Zurück geht es nur über eine neue Migration oder eine neue DB. |
+| Mit `down`-Dateien | Zurückrollen möglich. Doppelter Aufwand; bei Hypertables mit Daten ohnehin heikel. |
+
+**Hypertables mit der neuen Schreibweise:**
+
+`CREATE TABLE … WITH (tsdb.hypertable, tsdb.partition_column = '…', tsdb.columnstore = false)`, das Chunk-Intervall per `set_chunk_time_interval()` direkt danach, falls die Version dafür keine `WITH`-Option hat.
+
+| Variante | Tradeoff |
+|---|---|
+| **`CREATE TABLE … WITH (tsdb.hypertable, …)`** ✅ | Aktuelle Schreibweise, Tabelle und Hypertable in einem Statement. **`tsdb.columnstore = false` ist Pflicht:** Der Standard ist `true`, und über diesen Weg legt TimescaleDB automatisch eine Kompressions-Policy an (komprimiert nach einem Chunk-Intervall), was D2 widerspräche. |
+| `CREATE TABLE` + `create_hypertable(…, by_range(…))` | Legt nie eine Kompression an. Zwei Statements, ältere Schreibweise. |
+
+Nach dem Anlegen prüfen: `timescaledb_information.jobs` darf keine Columnstore-Policy enthalten, `timescaledb_information.dimensions` zeigt die Chunk-Intervalle.
+
 ### E2. Rollen und Rechte: Unveränderlichkeit von der DB erzwungen
 
 | Rolle | Rechte |
 |---|---|
-| `migrator` | Owner aller Objekte, DDL; manuelle Korrekturen |
-| `ingestor` | `INSERT` + `SELECT` auf Datentabellen und `raw_messages`; `INSERT`/`UPDATE` auf `runs`, `run_events`, `devices`, `imports`, `sessions`, `run_tags`, `annotations`, `commands` |
+| `migrator` | eigene Rolle, Owner der Datenbank und aller Objekte, DDL; manuelle Korrekturen |
+| `ingestor` | `INSERT` + `SELECT` auf Datentabellen, `raw_messages` und alle Tabellen, deren Zeilen er nur anlegt (`devices`, `run_events`, `device_status`, `annotations`, `commands`, `run_tags`); zusätzlich `UPDATE` auf `boots`, `sessions`, `imports` (Platzhalter auffüllen, Import-Status) und **spaltenweise** auf `runs` (ohne `notes`); `USAGE` auf die Sequenzen. `run_tags`: nur `INSERT` (Historie) |
 | `evaluator` | `SELECT` überall; Schreibrecht nur auf `clock_corrections` |
 | `grafana_ro` | nur `SELECT` |
 
@@ -344,7 +387,18 @@ Nummerierte SQL-Dateien in `db/raw/migrations/` (`001_…sql`, …), angewendet 
 | Getrennte Rollen ohne feingranularen Schutz | Weniger Konfiguration. Unveränderlichkeit nur per Konvention. |
 | Ein Nutzer (bisheriger Stand) | Einfach. Grafana-Nutzer könnten per SQL-Editor Tabellen löschen. |
 
-Rollen legt die erste Migration an, Passwörter kommen aus `.env`; `compose.yaml` muss dafür pro Dienst eigene Zugangsdaten erhalten.
+**`migrator` als eigene Rolle:**
+
+| Variante | Tradeoff |
+|---|---|
+| **Eigene Rolle `migrator`** ✅ | Migrationen laufen nicht mit Superuser-Rechten; alle Objekte gehören einer klar benannten Rolle. Für `CREATE EXTENSION` und das Anlegen der Rollen braucht es trotzdem den Superuser (Bootstrap, E1). |
+| `POSTGRES_USER` (Superuser) als `migrator` | Keine zusätzliche Rolle. Migrationen laufen mit vollen Rechten. |
+
+**Passwörter:** Das Migrationsskript legt die Rollen im Bootstrap an und setzt ihre Passwörter bei **jedem Lauf** aus `.env` (`ALTER ROLE … PASSWORD …`, sicher zusammengesetzt mit `psycopg.sql.Literal`, da DDL keine Bind-Parameter kennt). Damit stehen keine Geheimnisse in SQL-Dateien oder im Git, und ein geändertes Passwort in `.env` greift beim nächsten `migrate`. Verworfen: Passwörter einmalig von Hand setzen (einfacher, aber nicht reproduzierbar). `compose.yaml` muss dafür pro Dienst eigene Zugangsdaten erhalten.
+
+**Ablage der Rechte:** Schreibrechte stehen gesammelt in der Migration `006_grants.sql`, nicht bei den einzelnen Tabellen. Bis sie gelaufen ist, kann nur `migrator` schreiben; da alle Migrationen in einem Lauf angewendet werden, ist das unkritisch.
+
+**Default Privileges** (`ALTER DEFAULT PRIVILEGES FOR ROLE migrator …`) geben spätere Tabellen automatisch an `grafana_ro` und `evaluator` frei; Rechte auf Hypertables gelten auch für deren Chunks.
 
 ---
 
