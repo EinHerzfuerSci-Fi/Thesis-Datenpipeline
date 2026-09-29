@@ -35,7 +35,7 @@ services:
   # Infra
 
   mosquitto:
-    image: eclipse-mosquitto:2.1
+    image: eclipse-mosquitto:2.1.2-alpine
     restart: unless-stopped
     ports:
       - "1883:1883"
