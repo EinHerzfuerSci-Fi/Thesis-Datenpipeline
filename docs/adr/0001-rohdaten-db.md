@@ -5,22 +5,24 @@ Status: angenommen (Chunk-Intervall offen)
 
 Grundlage ist [`docs/architecture.md`](../architecture.md). Dieses Dokument legt die Struktur der Rohdaten-DB (PostgreSQL + TimescaleDB) fest. Es enthält pro Entscheidung die gewählte Variante, die verworfenen Alternativen und die Tradeoffs.
 
+Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Beim Abgleich mit dem Nachrichtenschema `schemas/v1/` wurden einige Punkte dieses Dokuments angepasst; sie sind mit **(angepasst durch ADR 0002)** markiert.
+
 ## Überblick
 
 | Bereich | Entscheidung |
 |---|---|
-| Messwerte | wide, eine Spalte pro Messgröße |
+| Messwerte | wide, eine Spalte pro Messgröße; TCS3448-Messungen in der Untertabelle `tcs_captures` (angepasst durch ADR 0002) |
 | Tabellenaufteilung | eine Tabelle pro Nachrichtentyp |
 | Quellen | MQTT und SD gemeinsam, Spalte `source` |
 | Original-Nachrichten | eigene Hypertable `raw_messages` für MQTT und SD |
-| `seq` | pro Typ: Messwerte pro Messreihe, Telemetrie/Sync/Logs pro Boot |
+| `seq` | pro Typ: Messwerte pro Messreihe, alle anderen gezählten Typen pro Boot |
 | Status Messreihe | getrennte Felder + Historie `run_events` |
 | Referenzen | Fremdschlüssel auf `runs`, Platzhalter für unbekannte Messreihen |
 | Wertelisten | `text` + `CHECK` |
 | Metadaten | `sessions`, `run_tags`, `annotations` in der Rohdaten-DB, angelegt über MQTT |
 | `devices` | automatisch beim ersten Kontakt, `last_seen` als View |
 | Zeitstempel | `ts_device` (beste bekannte Zeit) + `ts_device_reported` + `ts_quality` |
-| Zeitkorrektur | Modell in der Ergebnis-DB, Kopie in `clock_corrections`, View in der Rohdaten-DB |
+| Zeitkorrektur | Modell in der Ergebnis-DB aus `tele.ntp`, Kopie in `clock_corrections`, View in der Rohdaten-DB |
 | TimescaleDB | vorerst keine Kompression, keine Continuous Aggregates |
 | Aufbewahrung | alles dauerhaft, auch `raw_messages` |
 | Migrationen | eigenes Skript + nummerierte SQL-Dateien |
@@ -31,12 +33,15 @@ Grundlage ist [`docs/architecture.md`](../architecture.md). Dieses Dokument legt
 | Tabelle | Art | Inhalt |
 |---|---|---|
 | `raw_messages` | Hypertable (`ts_received`) | jede empfangene Nachricht/Zeile im Original |
-| `measurements` | Hypertable (`ts_device`) | Messwerte |
-| `telemetry` | Hypertable (`ts_device`) | RSSI, Akku, RAM, Fehlerzähler … |
-| `sync_events` | normal | Zeitsynchronisationen |
+| `measurements` | Hypertable (`ts_device`) | Messzyklus: DHT22, DS18B20 |
+| `tcs_captures` | Hypertable (`ts_device`) | TCS3448, eine Zeile pro Messung |
+| `telemetry` | Hypertable (`ts_device`) | Gesundheits-Snapshot inkl. NTP-Status |
+| `alerts` | normal | Alarmwechsel vom Pico |
+| `errors` | normal | Fehler aus Firmware-Modulen |
 | `logs` | normal | Log-Meldungen der Picos |
-| `commands` | normal | Befehle und Acks |
+| `commands`, `command_acks` | normal | Befehle und Acks |
 | `devices` | normal | Picos |
+| `boots` | normal | Konfiguration pro Boot aus `info` |
 | `runs` | normal | Messreihen |
 | `run_events` | normal | Statushistorie der Messreihen |
 | `sessions` | normal | gemeinsam gestartete Messreihen, Versuchsbeschreibung |
@@ -60,6 +65,8 @@ Jede Messgröße ist eine eigene typisierte Spalte in `measurements`.
 | Long/narrow (eine Zeile pro Wert) | Generisch, komprimiert gut. n-fache Zeilenzahl, Pivot für pandas nötig. |
 
 **Folge:** Das Sensor-Setup ist Teil des Schemas. Änderungen daran sind Migrationen.
+
+**(angepasst durch ADR 0002)** Der TCS3448 liefert pro Messzyklus eine Liste von Messungen in konfigurierbarer Reihenfolge. Diese Messungen stehen in der Untertabelle `tcs_captures` (eine Zeile pro Messung, jede für sich wide), nicht als Spalten in `measurements`.
 
 ### A2. Tabellenaufteilung: eine Tabelle pro Typ
 
@@ -102,7 +109,8 @@ Jede Messgröße ist eine eigene typisierte Spalte in `measurements`.
 | Typ | Scope | Unique-Key |
 |---|---|---|
 | `measurement` | pro Messreihe | `(device_id, run_id, seq, source, ts_device)` |
-| `telemetry`, `sync`, `log` | pro Boot | `(device_id, boot_id, seq, source, ts_device)`, `run_id` optional |
+| `telemetry`, `alert`, `err`, `log` | pro Boot | `(device_id, boot_id, seq, source, ts_device)`, `run_id` optional |
+| `info` | – | landet in `boots`, Schlüssel `(device_id, boot_id)` |
 | `run_start` / `run_end` | kein `seq` | landet in `runs`, Schlüssel `(device_id, run_id)` |
 | `cmd` / `ack` | kein `seq` | Schlüssel `cmd_id` |
 
@@ -113,7 +121,8 @@ Jede Messgröße ist eine eigene typisierte Spalte in `measurements`.
 | Beides (`seq` + `type_seq`) | Vorteile beider. Ein Feld mehr pro Nachricht. |
 
 **Folgen:**
-- Die Scope-Regel muss im Nachrichtenschema eindeutig dokumentiert sein, damit die Firmware den richtigen Zähler zurücksetzt.
+- Die Scope-Regel muss im Nachrichtenschema eindeutig dokumentiert sein, damit die Firmware den richtigen Zähler zurücksetzt. Das Schema `v1` nutzt noch einen gemeinsamen Zähler pro Boot und wird angepasst (ADR 0002).
+- `ref_seq` in `alert` zeigt immer auf einen `data`-Datensatz und bleibt damit eindeutig.
 - Ein Neustart beendet eine laufende Messreihe, weil `run_id` aus `boot_id` abgeleitet ist. Nach dem Reboot beginnt eine neue Messreihe mit `seq = 1`.
 
 ---
@@ -144,7 +153,7 @@ Die Datentabellen verweisen per FK auf `runs (device_id, run_id)`. Trifft eine u
 | **FK + Platzhalter** ✅ | Konsistenz von der DB garantiert. Etwas mehr Logik im Ingest. |
 | Kein FK | Daten kommen immer an. Verwaiste Zeilen nur per Abfrage auffindbar. |
 
-Bei `telemetry`, `sync_events`, `logs` ist `run_id` optional; der FK greift nur, wenn `run_id` gesetzt ist. Performance ist bei ≤ 10 Hz kein Argument.
+Bei `telemetry`, `alerts`, `errors`, `logs` ist `run_id` optional; der FK greift nur, wenn `run_id` gesetzt ist. Performance ist bei ≤ 10 Hz kein Argument.
 
 ### B3. Sessions, Tags und Annotationen
 
@@ -169,7 +178,7 @@ Bei `telemetry`, `sync_events`, `logs` ist `run_id` optional; der FK greift nur,
 
 ### B4. Wertelisten: `text` + `CHECK`
 
-Gilt für `state`, `end_reason`, `source`, Log-`level`, `ts_quality` usw.
+Gilt für `state`, `end_reason`, `source`, Log-`level`, `ts_quality`, `alert_id`, `sev` usw.
 
 | Variante | Tradeoff |
 |---|---|
@@ -179,9 +188,10 @@ Gilt für `state`, `end_reason`, `source`, Log-`level`, `ts_quality` usw.
 
 ### B5. `devices`: automatisch, `last_seen` als View
 
-- Der Ingestor legt einen Pico beim ersten Kontakt an; Name, Standort, Hardware-Revision werden von Hand nachgetragen.
+- Der Ingestor legt einen Pico beim ersten Kontakt an; Hardware-Revision und Notizen werden von Hand nachgetragen.
 - `last_seen` ist eine View (`max(ts_received)`), keine Spalte.
-- Firmware-Version und Sensor-Konfiguration gehören zu `runs` (kommen mit `run_start`), nicht zu `devices`.
+- Der lesbare Name kommt aus `info.sys.device_name` und steht in `boots`. **(angepasst durch ADR 0002)**
+- Firmware-Version und Sensor-Konfiguration gehören zum Boot und stehen in `boots` (aus `info`), nicht in `devices` und nicht in `runs`. **(angepasst durch ADR 0002)**
 
 | Variante | Tradeoff |
 |---|---|
@@ -205,9 +215,9 @@ Eine Zeile pro SD-Datei: Hash, Dateiname, Archivpfad, Zeitpunkt, `device_id`/`ru
 
 ## C. Zeit
 
-### C1. Hinweis zur Firmware (nicht verifiziert)
+### C1. Zeitauflösung auf dem Pico
 
-Die RTC des RP2040 hat nach aktuellem Kenntnisstand nur Sekundenauflösung, der RP2350 keine klassische RTC; `time.ticks_ms()` läuft in MicroPython nach ca. 12 Tagen über. Die Firmware sollte daher `ts_device` selbst aus letzter Synchronisation + vergangener Uptime in ms-Auflösung berechnen und `uptime_ms` als nicht überlaufenden Zähler führen. **Vor Festlegung des Nachrichtenschemas für das verwendete Board prüfen.**
+Eingesetzt wird der Raspberry Pi Pico 2, der Zeitstempel in ms-Auflösung liefern kann. Das Schema `v1` überträgt `ts` aber in ganzen Sekunden; ms-Auflösung hat nur `up`. Die ms-genaue Zeit ergibt sich deshalb erst aus dem Korrekturmodell (C3). **(angepasst durch ADR 0002)** `uptime_ms` darf nicht überlaufen; falls die verwendete Zeitquelle (z. B. `time.ticks_ms()` in MicroPython) periodisch umbricht, führt die Firmware einen eigenen, fortlaufenden Zähler.
 
 ### C2. Unsynchronisierte Zeitstempel: geschätzte Zeit
 
@@ -219,7 +229,7 @@ Messreihen ohne erfolgreiche Synchronisation sind erlaubt. Die Datentabellen ent
 | `ts_device_reported` | vom Pico gemeldeter Originalwert |
 | `ts_quality` | `synced` / `estimated` |
 
-Die Schätzung beim Ingest ist bewusst einfach: `ts_received` (MQTT) bzw. Import-Zeitpunkt (SD), jeweils zurückgerechnet über `uptime_ms`. Bessere Schätzungen (z. B. über ein späteres Sync-Event desselben Boots) liefert das Korrekturmodell (C3).
+Die Schätzung beim Ingest ist bewusst einfach: `ts_received` (MQTT) bzw. Import-Zeitpunkt (SD), jeweils zurückgerechnet über `uptime_ms`. Bessere Schätzungen liefert das Korrekturmodell (C3). `ts_quality` ist `synced`, wenn der Pico `ts` gesetzt hat.
 
 | Variante | Tradeoff |
 |---|---|
@@ -232,9 +242,11 @@ Die Schätzung beim Ingest ist bewusst einfach: `ts_received` (MQTT) bzw. Import
 
 ### C3. Korrigierte Zeit: Modell in der Ergebnis-DB, Kopie + View in der Rohdaten-DB
 
-- Die Auswertung berechnet pro Boot bzw. Messreihe Offset und Drift aus `sync_events` und speichert sie versioniert (`analysis_version`) in der Ergebnis-DB.
+- Die Auswertung berechnet pro Abschnitt zwischen zwei Synchronisationen den Versatz C (`Wall-Clock = up + C`) und ggf. den Drift und speichert sie versioniert (`analysis_version`) in der Ergebnis-DB. **(angepasst durch ADR 0002)**
+  - Das Schema hat keinen eigenen Sync-Typ; die Abschnittsgrenzen liefert `tele.ntp.last_up`, den Drift `tele.ntp.last_corr`. Eine Tabelle `sync_events` entfällt.
+  - C wird aus den Datensätzen eingegrenzt: `ts − up ≤ C < ts + 1 − up`.
 - Sie schreibt die Parameter zusätzlich in `clock_corrections` der Rohdaten-DB.
-- Eine View in der Rohdaten-DB wendet die jeweils neueste Korrektur an (`ts_device + offset + drift · Δuptime`), damit Grafana korrigierte Zeit anzeigen kann.
+- Eine View in der Rohdaten-DB wendet die jeweils neueste Korrektur an (`up + C`, ggf. mit Drift), damit Grafana korrigierte, ms-genaue Zeit anzeigen kann.
 - `ts_device` wird nie überschrieben.
 
 | Variante | Tradeoff |
@@ -318,12 +330,7 @@ Rollen legt die erste Migration an, Passwörter kommen aus `.env`; `compose.yaml
 ## Offene Punkte
 
 - Chunk-Intervalle festlegen (D1), abhängig vom RAM des Hosts
-- Spalten der einzelnen Tabellen festlegen
-- Nachrichtenschema `v1` an diese Entscheidungen anpassen: `seq`-Scopes, neue Typen für Sessions/Annotationen, Zeitberechnung auf dem Pico (C1)
-- [`docs/architecture.md`](../architecture.md) angleichen:
-  - §3: `seq`-Scope pro Typ
-  - §4.2: Spalte `ts_corrected` durch C3 ersetzen, Flag „unsynchronisiert“ durch `ts_quality`
-  - §4.4: Unique-Keys pro Tabelle, `raw_messages`
-  - §4.5 / §5: Status `evaluated` entfällt in der Rohdaten-DB, Zustandsdiagramm anpassen
-  - §6: Tabellenliste, Ausnahme von Prinzip 4 für `clock_corrections`
+- Nachrichtenschema `v1` anpassen: siehe [ADR 0002, Nötige Schemaänderungen](0002-rohdaten-db-spalten.md#nötige-schemaänderungen), dazu Topic-Namen für `session`/`annotation` und fortlaufendes `uptime_ms` (C1)
 - `compose.yaml`: Service `migrate`, getrennte DB-Zugangsdaten pro Dienst
+
+[`docs/architecture.md`](../architecture.md) ist an ADR 0001 und ADR 0002 angeglichen.

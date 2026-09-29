@@ -56,38 +56,44 @@ flowchart LR
 
 ## 3. Datenmodell der Nachrichten
 
-Die verbindliche Definition steht in [`schemas/v1/`](../schemas/v1/). Hier nur der Aufbau.
+Die verbindliche Definition steht in [`schemas/v1/`](../schemas/v1/). Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
 
-### Pflichtfelder der Pico-Datensätze
+### Header jedes Pico-Datensatzes
 
-| Feld | Bedeutung |
-|---|---|
-| `v` | Schema-Version |
-| `type` | Art des Datensatzes, siehe unten |
-| `device_id` | eindeutige Pico-ID, z. B. aus der Flash-Unique-ID |
-| `run_id` | ID der Messreihe, vom Pico vergeben (aus `boot_id` und Zähler). Fehlt außerhalb von Messreihen. |
-| `seq` | fortlaufende Nummer pro Typ, Scope siehe unten |
-| `ts_device` | Zeitstempel des Picos in UTC (Wall-Clock), in ms-Auflösung |
-| `uptime_ms` | monotone Zeit seit Boot, springt nie und läuft nicht über |
-| `boot_id` | Zähler der Neustarts |
+| Feld | Bedeutung | DB-Spalte |
+|---|---|---|
+| `v` | Schema-Version | – (nur in `raw_messages`) |
+| `k` | Art des Datensatzes, siehe unten | Zieltabelle |
+| `dev` | Hardware-ID des Picos, 16 Hex-Zeichen | `device_id` |
+| `fw` | Firmware-Version | `boots.fw` |
+| `boot` | Neustart-Zähler, im Flash gespeichert | `boot_id` |
+| `seq` | fortlaufende Nummer, Scope siehe unten | `seq` |
+| `up` | monotone Sekunden seit Boot, ms-Auflösung | `uptime_ms` |
+| `ts` | Unix-Sekunden UTC, `null` solange nicht synchronisiert | `ts_device_reported` |
+| `run_id` | ID der Messreihe, von der Firmware vergeben; fehlt außerhalb von Messreihen. **Noch nicht im Schema.** | `run_id` |
 
-Eingesetzt wird der Raspberry Pi Pico 2, der Zeitstempel in ms-Auflösung liefert. `uptime_ms` darf nicht überlaufen; falls die verwendete Zeitquelle (z. B. `time.ticks_ms()` in MicroPython) periodisch umbricht, führt die Firmware einen eigenen, fortlaufenden Zähler.
+Eingesetzt wird der Raspberry Pi Pico 2. `ts` wird in ganzen Sekunden übertragen, ms-Auflösung hat nur `up` (siehe §4.2). `up` darf nicht überlaufen; falls die verwendete Zeitquelle (z. B. `time.ticks_ms()` in MicroPython) periodisch umbricht, führt die Firmware einen eigenen, fortlaufenden Zähler.
 
 ### Datentypen
 
-| `type` | Inhalt | `seq`-Scope |
-|---|---|---|
-| `measurement` | Messwerte | pro Messreihe |
-| `log` | Log-Level und Nachricht | pro Boot |
-| `telemetry` | RSSI, Akku, freier RAM, Uptime, Fehlerzähler | pro Boot |
-| `sync` | Ergebnis einer Zeitsynchronisation: Offset, Round-Trip-Time | pro Boot |
-| `run_start` | Beginn einer Messreihe: Firmware-Version, Sensor-Konfiguration, Sync-Status, geplante Dauer, ggf. `session_id` | – (Schlüssel `run_id`) |
-| `run_end` | Ende einer Messreihe: `end_reason`, Anzahl Messwerte | – (Schlüssel `run_id`) |
-| `cmd` / `ack` | Steuerbefehle vom Laptop und deren Bestätigung (nur MQTT) | – (Schlüssel `cmd_id`) |
-| `session` | Anlegen einer Session mit Beschreibung (vom Laptop, nur MQTT) | – (Schlüssel `session_id`) |
-| `annotation` | zeitgestempelte Notiz zu Pico, Messreihe oder Session (vom Laptop, nur MQTT) | – |
+| `k` | Inhalt | `seq`-Scope | Im Schema |
+|---|---|---|---|
+| `data` | ein Messzyklus: DHT22, DS18B20, Liste der TCS3448-Messungen | pro Messreihe | ja |
+| `tele` | Gesundheits-Snapshot (~60 s): RAM, CPU-Temperatur, WLAN, MQTT, SD, Puffer, NTP-Status | pro Boot | ja |
+| `alert` | Alarmwechsel (`raised`/`cleared`) mit Wert, Schwelle, Schwere, `ref_seq` | pro Boot | ja |
+| `err` | Fehler eines Firmware-Moduls: `module`, `reason`, `code` | pro Boot | ja |
+| `info` | Konfiguration eines Boots, einmal pro Boot, retained | – (Schlüssel `boot`) | ja |
+| `log` | Log-Level und Nachricht | pro Boot | geplant |
+| Beginn/Ende der Messreihe | geplante Dauer, `session_id`, `end_reason`, Anzahl Datensätze | – (Schlüssel `run_id`) | geplant |
+| `cmd` / `ack` | Steuerbefehle vom Laptop und deren Bestätigung (nur MQTT) | – (Schlüssel `cmd_id`) | geplant |
+| `session` | Anlegen einer Session mit Beschreibung (vom Laptop, nur MQTT) | – (Schlüssel `session_id`) | geplant |
+| `annotation` | zeitgestempelte Notiz zu Pico, Messreihe oder Session (vom Laptop, nur MQTT) | – | geplant |
 
-`seq` zählt **pro Typ**, damit sich Verluste je Typ direkt erkennen lassen und Typen mit nur einem Übertragungsweg keine Scheinlücken erzeugen. Messwerte gibt es nur in Messreihen und zählen daher pro Messreihe, alle anderen gezählten Typen pro Boot. Ein Neustart beendet eine laufende Messreihe.
+Einen eigenen Sync-Typ gibt es nicht; die letzte Synchronisation steht in `tele.ntp`.
+
+`seq` zählt **pro Typ**, damit sich Verluste je Typ direkt erkennen lassen und Typen mit nur einem Übertragungsweg keine Scheinlücken erzeugen. Messwerte gibt es nur in Messreihen und zählen daher pro Messreihe, alle anderen gezählten Typen pro Boot. Ein Neustart beendet eine laufende Messreihe. **Das Schema `v1` nutzt noch einen gemeinsamen Zähler pro Boot und wird angepasst.**
+
+Die nötigen Schemaänderungen stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#nötige-schemaänderungen).
 
 Ändert sich das Format, entsteht eine neue Schema-Version (`v2/`). Der Parser muss alle Versionen lesen können, damit ältere SD-Karten importierbar bleiben.
 
@@ -98,9 +104,12 @@ Eingesetzt wird der Raspberry Pi Pico 2, der Zeitstempel in ms-Auflösung liefer
 Topic-Struktur:
 
 ```
-thesis/<device_id>/measurement
+thesis/<device_id>/data
+thesis/<device_id>/tele
+thesis/<device_id>/alert/<id>     Alarmwechsel, <id> = Alarm-ID
+thesis/<device_id>/err
 thesis/<device_id>/log
-thesis/<device_id>/telemetry
+thesis/<device_id>/info           Boot-Konfiguration, retained
 thesis/<device_id>/run            Start/Ende einer Messreihe
 thesis/<device_id>/status         online/offline per Last Will, retained
 thesis/<device_id>/cmd            Befehl an einen Pico
@@ -119,7 +128,7 @@ Die interne RTC des Picos verliert beim Stromausfall die Zeit, und der Quarz dri
 
 - **Lokaler NTP-Server** (chrony) direkt auf dem Pipeline-Host, nicht im Container. Die Picos brauchen kein Internet.
 - Der Pico synchronisiert beim Boot und danach periodisch, etwa alle 10–30 Minuten.
-- Jede Synchronisation erzeugt einen `sync`-Datensatz, per MQTT und auf der SD-Karte.
+- Einen eigenen Sync-Datensatz gibt es nicht. `tele.ntp` meldet `last_up` (Uptime der letzten erfolgreichen Synchronisation) und `last_corr` (dabei angewendete Korrektur), per MQTT und auf der SD-Karte.
 - Eine Messreihe startet möglichst nach erfolgreicher Synchronisation, ist aber auch ohne erlaubt.
 
 **Unsynchronisierte Zeitstempel.** Ohne Synchronisation meldet ein Pico unplausible Zeiten (z. B. 2021-01-01). Weil `ts_device` die Zeitspalte der Hypertables ist, würden solche Zeilen in alten Chunks landen. Der Ingest speichert deshalb drei Spalten:
@@ -130,13 +139,15 @@ Die interne RTC des Picos verliert beim Stromausfall die Zeit, und der Quarz dri
 | `ts_device_reported` | vom Pico gemeldeter Originalwert |
 | `ts_quality` | `synced` oder `estimated` |
 
-Die Schätzung beim Ingest ist bewusst einfach: `ts_received` (MQTT) bzw. Import-Zeitpunkt (SD), zurückgerechnet über `uptime_ms`. Für reine SD-Messreihen ist sie grob, bis das Korrekturmodell greift.
+Beim Ingest ist `ts_device` = `ts`, also sekundengenau. Fehlt `ts`, wird geschätzt: `ts_received` (MQTT) bzw. Import-Zeitpunkt (SD), zurückgerechnet über `up`. Für reine SD-Messreihen ist diese Schätzung grob, bis das Korrekturmodell greift.
 
-**Zeitkorrektur.** Mit `uptime_ms` und den Sync-Events lassen sich Zeitstempel nachträglich korrigieren, auch für Daten, die nur auf der SD-Karte liegen. Die Korrektur ist eine Auswertung:
+**Zeitkorrektur.** Die ms-genaue und driftkorrigierte Zeit entsteht erst in der Auswertung, auch für Daten, die nur auf der SD-Karte liegen:
 
-- Die Auswertung berechnet pro Boot bzw. Messreihe Offset und Drift und speichert sie versioniert in der Ergebnis-DB. Verschiedene Korrekturmethoden lassen sich so vergleichen.
+- Zwischen zwei Synchronisationen gilt `Wall-Clock = up + C` mit festem Versatz C. Jeder Datensatz mit `ts` grenzt C ein: `ts − up ≤ C < ts + 1 − up`. Nach wenigen Sekunden ist C auf wenige ms bestimmt.
+- Die Abschnittsgrenzen liefert `tele.ntp.last_up` exakt, den Drift zwischen zwei Synchronisationen `tele.ntp.last_corr`.
+- Die Auswertung speichert C (und ggf. Drift) pro Abschnitt versioniert in der Ergebnis-DB. Verschiedene Korrekturmethoden lassen sich so vergleichen.
 - Sie kopiert die Parameter zusätzlich in die Tabelle `clock_corrections` der Rohdaten-DB. Das ist die einzige Stelle, an der die Auswertung in die Rohdaten-DB schreibt.
-- Eine View in der Rohdaten-DB wendet die neueste Korrektur an (`ts_device + offset + drift · Δuptime`), damit Grafana korrigierte Zeit anzeigen kann.
+- Eine View in der Rohdaten-DB wendet die neueste Korrektur an (`up + C`), damit Grafana korrigierte, ms-genaue Zeit anzeigen kann. Ohne Korrektur zeigt Grafana sekundengenaue Zeit.
 - Die Rohdaten selbst werden nie geändert.
 
 Für längeren Offline-Betrieb wäre ein externes RTC-Modul mit Batterie (z. B. DS3231) die robuste Ergänzung.
@@ -158,17 +169,18 @@ Später kann ein Control-Service mit REST-API und Web-Oberfläche dazukommen. Da
 
 **MQTT-Ingestor** (`src/pipeline/ingest_mqtt/`)
 
-- Abonniert `thesis/+/#`, dadurch funktionieren neue Picos ohne Konfiguration. Unbekannte Picos legt er beim ersten Kontakt in `devices` an.
+- Abonniert `thesis/+/#`, dadurch funktionieren neue Picos ohne Konfiguration. Unbekannte Picos legt er beim ersten Kontakt in `devices` an, unbekannte Boots als Platzhalter in `boots`, bis `info` eintrifft.
 - Schreibt gepuffert, etwa einmal pro Sekunde als Batch.
-- Trifft eine unbekannte `run_id` ein (z. B. weil `run_start` verloren ging), legt er eine Platzhalter-Messreihe an. Ein späteres `run_start`, etwa von der SD-Karte, ergänzt sie.
-- Setzt eine Messreihe auf `aborted`, wenn nach geplanter Dauer plus Kulanzzeit weder `run_end` noch neue Daten gekommen sind.
+- Trifft eine unbekannte `run_id` ein (z. B. weil der Beginn der Messreihe verloren ging), legt er eine Platzhalter-Messreihe an. Ein späterer Beginn, etwa von der SD-Karte, ergänzt sie.
+- Schreibt einen `data`-Datensatz in `measurements` und seine TCS3448-Messungen in `tcs_captures`, in derselben Transaktion.
+- Setzt eine Messreihe auf `aborted`, wenn nach geplanter Dauer plus Kulanzzeit weder das Ende der Messreihe noch neue Daten gekommen sind.
 
 **SD-Importer** (`src/pipeline/sd_import/`)
 
 - Aufruf per CLI oder über einen überwachten Ordner (`data/sd_inbox/`).
 - Berechnet einen Hash der Datei. Dieselbe Datei wird nicht zweimal importiert. Jede Datei bekommt eine Zeile in `imports`.
 - Legt die Originaldatei im Archiv ab (`data/archive/`).
-- Prüft die Vollständigkeit über die `run_end`-Zeile.
+- Prüft die Vollständigkeit über das Ende der Messreihe (Anzahl Datensätze).
 - Toleriert eine abgeschnittene letzte Zeile (Stromausfall): Sie wird verworfen, protokolliert und der Import als „unvollständig“ markiert.
 - Fehlerhafte Zeilen brechen den Import nicht ab. Sie stehen in `raw_messages` mit Fehlervermerk.
 - Setzt nach dem Import `sd_imported_at` der Messreihe.
@@ -180,8 +192,10 @@ Später kann ein Control-Service mit REST-API und Web-Oberfläche dazukommen. Da
 - Jeder geparste Datensatz bekommt `source` (`mqtt` oder `sd`) und `ts_received`.
 - Unique-Keys pro Tabelle machen jeden Import idempotent:
   - `measurements`: `(device_id, run_id, seq, source, ts_device)`
-  - `telemetry`, `sync_events`, `logs`: `(device_id, boot_id, seq, source, ts_device)`
-  - `commands`: `cmd_id`
+  - `tcs_captures`: `(device_id, run_id, seq, capture_idx, source, ts_device)`
+  - `telemetry`, `alerts`, `errors`, `logs`: `(device_id, boot_id, seq, source, ts_device)`
+  - `boots`: `(device_id, boot_id)`
+  - `commands`: `cmd_id`, `command_acks`: `(cmd_id, device_id)`
 
 ### 4.5 Auswertung
 
@@ -197,7 +211,7 @@ Der Auswertungs-Service (`src/pipeline/evaluation/`) fragt periodisch nach Messr
 - Vollständigkeit: fehlende `seq`, Duplikate
 - Übertragungslatenz: `ts_received − ts_device`
 - Wertabweichungen zwischen MQTT und SD
-- Zeitkorrektur über die Sync-Events
+- Zeitkorrektur über `tele.ntp` und die `ts`-Werte der Datensätze
 - Statistik und Fehlerrechnung pro Messreihe
 
 **Prinzipien:**
@@ -216,9 +230,9 @@ Der Zustand einer Messreihe besteht aus zwei unabhängigen Teilen, die getrennt 
 
 ```mermaid
 stateDiagram-v2
-    [*] --> running: run_start (oder Platzhalter)
-    running --> finished: run_end (duration / manual / error)
-    running --> aborted: Timeout ohne run_end
+    [*] --> running: Beginn (oder Platzhalter)
+    running --> finished: Ende (duration / manual / error)
+    running --> aborted: Timeout ohne Ende
 ```
 
 **Verarbeitungsstand:**
@@ -235,7 +249,7 @@ Jede Zustandsänderung wird mit Zeitpunkt, altem und neuem Zustand und Auslöser
 | `duration` | geplante Dauer erreicht |
 | `manual` | Stopp-Befehl vom Laptop (mit `cmd_id`) |
 | `error` | Fehler auf dem Pico (Sensor, SD voll, …) |
-| `aborted` | von der Pipeline gesetzt, kein `run_end` empfangen |
+| `aborted` | von der Pipeline gesetzt, kein Ende der Messreihe empfangen |
 
 Eine abgebrochene Messreihe wird trotzdem ausgewertet, ist aber als solche gekennzeichnet.
 
@@ -250,18 +264,21 @@ Eine abgebrochene Messreihe wird trotzdem ausgewertet, ist aber als solche geken
 
 ### Tabellen der Rohdaten-DB
 
-Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-rohdaten-db.md).
+Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-rohdaten-db.md), die Spalten in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
 
 | Tabelle | Art | Inhalt |
 |---|---|---|
 | `raw_messages` | Hypertable (`ts_received`) | jede empfangene MQTT-Nachricht und SD-Zeile im Original, inkl. Duplikaten, `parse_error`, `import_id` |
-| `measurements` | Hypertable (`ts_device`) | Messwerte, eine Spalte pro Messgröße |
-| `telemetry` | Hypertable (`ts_device`) | RSSI, Akku, RAM, Fehlerzähler … |
-| `sync_events` | normal | Zeitsynchronisationen |
-| `logs` | normal | Log-Meldungen der Picos |
-| `commands` | normal | Befehle und Acks |
-| `devices` | normal | Picos, automatisch angelegt; `last_seen` als View |
-| `runs` | normal | Messreihen: `state`, `end_reason`, `sd_imported_at`, Firmware, Sensor-Konfiguration |
+| `measurements` | Hypertable (`ts_device`) | ein Messzyklus (`data`): DHT22, DS18B20 |
+| `tcs_captures` | Hypertable (`ts_device`) | TCS3448, eine Zeile pro Messung mit Beleuchtung, Gain, Rohcounts |
+| `telemetry` | Hypertable (`ts_device`) | Gesundheits-Snapshot (`tele`) inkl. NTP-Status |
+| `alerts` | normal | Alarmwechsel vom Pico (`alert`) |
+| `errors` | normal | Fehler aus Firmware-Modulen (`err`) |
+| `logs` | normal | Log-Meldungen der Picos (`log`) |
+| `commands`, `command_acks` | normal | Befehle und Acks, ein Befehl kann mehrere Acks haben |
+| `devices` | normal | Picos, automatisch angelegt; `last_seen` und Name als View |
+| `boots` | normal | Konfiguration pro Boot (`info`): Firmware, Sensoren, LEDs, Messablauf |
+| `runs` | normal | Messreihen: `state`, `end_reason`, `sd_imported_at`, verweist auf `boots` |
 | `run_events` | normal | Statushistorie der Messreihen |
 | `sessions` | normal | gemeinsam gestartete Messreihen, Versuchsbeschreibung |
 | `run_tags` | normal | Key/Value-Tags pro Messreihe |
@@ -270,8 +287,9 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | `clock_corrections` | normal | Kopie der Zeitkorrektur-Parameter aus der Ergebnis-DB |
 
 - MQTT- und SD-Daten liegen in denselben Tabellen, unterschieden durch `source`.
-- Die Datentabellen verweisen per Fremdschlüssel auf `runs`. Bei `telemetry`, `sync_events` und `logs` ist `run_id` optional.
-- Wertelisten (`state`, `end_reason`, `source`, `ts_quality`, Log-Level) sind `text` mit `CHECK`.
+- Die Datentabellen verweisen per Fremdschlüssel auf `boots` und `runs`. Bei `telemetry`, `alerts`, `errors` und `logs` ist `run_id` optional.
+- Messwerte werden so gespeichert, wie der Sensor sie liefert: DHT22 und DS18B20 physikalisch, TCS3448 als Rohcounts. Die Umrechnung der Rohcounts erfolgt versioniert in der Auswertung.
+- Wertelisten (`state`, `end_reason`, `source`, `ts_quality`, `alert_id`, `sev`, Log-Level) sind `text` mit `CHECK`.
 - Alle Daten werden dauerhaft aufbewahrt, auch `raw_messages`.
 
 ### Entscheidungen
@@ -285,7 +303,7 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 - Unique-Keys auf Hypertables müssen die Zeitspalte enthalten, daher `ts_device` im Deduplizierungs-Schlüssel.
 - Zeitspalte für die Aufteilung ist `ts_device` als beste bekannte Gerätezeit (§4.2). `ts_received` wäre beim SD-Import der Importzeitpunkt. Nur `raw_messages` nutzt `ts_received`, weil fehlerhafte Nachrichten kein lesbares `ts_device` haben.
 - Chunk-Intervall: noch offen. Bei 1–3 Picos und Messreihen von höchstens einem Tag liegt eine Messreihe bei jedem Intervall ab 1 Tag in höchstens zwei Chunks. Das Intervall richtet sich nach dem RAM des Hosts und lässt sich später ändern.
-- Kompression und Continuous Aggregates sind vorerst nicht aktiviert. So treffen späte SD-Importe nie komprimierte Chunks. Bei späterer Aktivierung: `segmentby (device_id, run_id, source)` für `measurements`.
+- Kompression und Continuous Aggregates sind vorerst nicht aktiviert. So treffen späte SD-Importe nie komprimierte Chunks. Bei späterer Aktivierung: `segmentby (device_id, run_id, source)` für `measurements` und `tcs_captures`.
 - Kompression, Continuous Aggregates und Policies stehen unter der Timescale License (Community Edition). Sie ist für den Eigenbetrieb kostenlos.
 
 ## 7. Visualisierung und Telemetrie
@@ -303,11 +321,17 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 2. Messreihe live, filterbar nach `device_id` und `run_id`
 3. Auswertung: Ergebnisse pro Messreihe, Vergleich MQTT ↔ SD
 4. Pipeline-Gesundheit: Durchsatz, Fehler, Latenzen
-5. Zeitsynchronisation: Drift pro Pico aus den Sync-Offsets
+5. Zeitsynchronisation: Drift pro Pico aus `tele.ntp.last_corr`
 
 **Annotationen:** Die Tabelle `annotations` wird per SQL-Abfrage als Markierung in Zeitreihen-Diagrammen angezeigt. Die korrigierte Zeit ist über die View mit `clock_corrections` abrufbar.
 
-**Alerts:** Pico offline, Datenlücken in einer laufenden Messreihe.
+**Alerts:**
+
+| Alarm | Erkannt von | Grafana-Regel auf |
+|---|---|---|
+| Schwellwerte (z. B. Temperatur, Luftfeuchte) | Pico, sendet `alert` | `alerts` |
+| Pico offline | Pipeline | ausbleibende Daten in `telemetry` („No data“) |
+| Datenlücken in einer laufenden Messreihe | Pipeline | Lücken in `measurements.seq` |
 
 ## 8. Betrieb
 
