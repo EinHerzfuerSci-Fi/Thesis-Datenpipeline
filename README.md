@@ -5,7 +5,7 @@ Inkludiert die folgenden Bereiche:
 - Datenannahme der Sensoren über Netzwerk
 - Datenannahme der Sensoren über SD Karte
 - Speichern der Sensoren Daten in Datenbank
-- Telemetrie mittels Gravana
+- Telemetrie mittels Grafana
 - Aufrechterhalten des MQTT Netzwerkes.
 - Anfängliches Verarbeiten der Sensordaten
 - Anfängliches Vergleichen der SD und Netzwerkdaten

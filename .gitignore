@@ -216,3 +216,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Lokale Messdaten (Ordnerstruktur bleibt über .gitkeep erhalten)
+data/**
+!data/**/
+!data/**/.gitkeep

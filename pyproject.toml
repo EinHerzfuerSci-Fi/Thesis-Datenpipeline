@@ -1,0 +1,86 @@
+[project]
+name = "thesis-datenpipeline"
+version = "0.1.0"
+description = "Datenpipeline: Pico-Messdaten per MQTT und SD-Karte annehmen, speichern und auswerten"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "numpy>=2.5.3",
+    "paho-mqtt>=2.1.0",
+    "pandas>=3.0.6",
+    "prometheus-client>=0.26.0",
+    "psycopg[binary,pool]>=3.3.6",
+    "pyarrow>=25.0.1",
+    "pydantic>=2.13.5",
+    "pydantic-settings>=2.15.0",
+    "scipy>=1.18.1",
+    "typer>=0.27.2",
+    "uncertainties>=3.2.3",
+    "watchdog>=6.0.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# Das Paket heißt anders als das Projekt: src/pipeline/ statt
+# src/thesis_datenpipeline/.
+module-name = "pipeline"
+
+[dependency-groups]
+dev = [
+    "pandas-stubs~=3.0.5",
+    "pytest>=9.1.1",
+    "ruff>=0.16.9",
+    "scipy-stubs~=1.18.1",
+    "testcontainers[postgres]>=4.15.0",
+    "ty>=0.0.84",
+]
+# Nur für die Arbeitshefte unter notebooks/; die Services im Container
+# brauchen diese Gruppe nicht.
+notebooks = [
+    "jupyter-ruff>=0.3.1",
+    "jupyterlab>=4.6.4",
+    "matplotlib>=3.11.2",
+    "plotly>=7.1.0",
+]
+
+[tool.uv]
+# Lokal alles installieren; das Docker-Image nimmt nur die Laufzeit-
+# abhängigkeiten (uv sync --no-default-groups).
+default-groups = ["dev", "notebooks"]
+
+[tool.ruff]
+line-length = 90
+target-version = "py314"
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "S", "B", "RUF", "UP", "PTH", "C4", "TRY", "SIM", "PLR2004", "PLE", "PLW", "FA", "DTZ", "PERF", "FURB", "PIE", "ISC", "RET", "NPY", "PD"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers"]
+markers = [
+    # Tests gegen echten Broker und echte Datenbanken im Container;
+    # auswählen mit -m integration, überspringen mit -m "not integration".
+    "integration: benötigt Docker (Broker, Datenbanken)",
+]
+
+[tool.ty.environment]
+python-version = "3.14"
+root = ["src"]
+
+[tool.ty.src]
+exclude = ["data"]
+
+[tool.ty.rules]
+# Untypisierte Drittbibliotheken (paho-mqtt, testcontainers, jupyter) lösen
+# diese Regeln ständig aus.
+unresolved-import = "warn"
+possibly-missing-attribute = "warn"
