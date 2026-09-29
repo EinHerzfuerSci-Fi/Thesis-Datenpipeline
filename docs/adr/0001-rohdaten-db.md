@@ -1,11 +1,11 @@
 # ADR 0001: Architektur der Rohdaten-Datenbank
 
 Stand: 2026-09-29
-Status: angenommen (Chunk-Intervall offen)
+Status: angenommen
 
 Grundlage ist [`docs/architecture.md`](../architecture.md). Dieses Dokument legt die Struktur der Rohdaten-DB (PostgreSQL + TimescaleDB) fest. Es enthält pro Entscheidung die gewählte Variante, die verworfenen Alternativen und die Tradeoffs.
 
-Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Beim Abgleich mit dem Nachrichtenschema `schemas/v1/` wurden einige Punkte dieses Dokuments angepasst; sie sind mit **(angepasst durch ADR 0002)** markiert.
+Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Beim Abgleich mit dem Nachrichtenschema (`schemas/v1/`, inzwischen `v2`) wurden einige Punkte dieses Dokuments angepasst; sie sind mit **(angepasst durch ADR 0002)** markiert.
 
 ## Überblick
 
@@ -23,7 +23,7 @@ Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Be
 | `devices` | automatisch beim ersten Kontakt, `last_seen` als View |
 | Zeitstempel | `ts_device` (beste bekannte Zeit) + `ts_device_reported` + `ts_quality` |
 | Zeitkorrektur | Modell in der Ergebnis-DB aus `tele.ntp`, Kopie in `clock_corrections`, View in der Rohdaten-DB |
-| TimescaleDB | vorerst keine Kompression, keine Continuous Aggregates |
+| TimescaleDB | Chunks 1 Tag (`telemetry` 30 Tage), vorerst keine Kompression, keine Continuous Aggregates |
 | Aufbewahrung | alles dauerhaft, auch `raw_messages` |
 | Migrationen | eigenes Skript + nummerierte SQL-Dateien |
 | Rollen | getrennte Rollen, Unveränderlichkeit über Rechte erzwungen |
@@ -41,6 +41,7 @@ Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Be
 | `logs` | normal | Log-Meldungen der Picos |
 | `commands`, `command_acks` | normal | Befehle und Acks |
 | `devices` | normal | Picos |
+| `device_status` | normal | Verlauf online/offline (Last Will) |
 | `boots` | normal | Konfiguration pro Boot aus `info` |
 | `runs` | normal | Messreihen |
 | `run_events` | normal | Statushistorie der Messreihen |
@@ -108,11 +109,13 @@ Jede Messgröße ist eine eigene typisierte Spalte in `measurements`.
 
 | Typ | Scope | Unique-Key |
 |---|---|---|
-| `measurement` | pro Messreihe | `(device_id, run_id, seq, source, ts_device)` |
-| `telemetry`, `alert`, `err`, `log` | pro Boot | `(device_id, boot_id, seq, source, ts_device)`, `run_id` optional |
-| `info` | – | landet in `boots`, Schlüssel `(device_id, boot_id)` |
-| `run_start` / `run_end` | kein `seq` | landet in `runs`, Schlüssel `(device_id, run_id)` |
-| `cmd` / `ack` | kein `seq` | Schlüssel `cmd_id` |
+| `data` | pro Messreihe, ab 0 | `(device_id, run_id, seq, source, ts_device)` |
+| `tele`, `alert`, `err`, `log`, `ack` | pro Boot | `(device_id, boot_id, seq, source, ts_device)`, `run_id` optional |
+| `info` | pro Boot | landet in `boots`, Schlüssel `(device_id, boot_id)` |
+| `run` (`ev: start/end`) | pro Boot | landet in `runs`, Schlüssel `(device_id, run_id)`; `seq` als `seq_start`/`seq_end` |
+| `cmd`, `session`, `annotation` (vom Laptop) | kein `seq` | Schlüssel `id` (UUID) |
+
+**(angepasst durch ADR 0002)** Umgesetzt in Schema `v2`: Unique-Key `(dev, run, seq)` für `data`, `(dev, boot, k, seq)` sonst.
 
 | Variante | Tradeoff |
 |---|---|
@@ -121,9 +124,9 @@ Jede Messgröße ist eine eigene typisierte Spalte in `measurements`.
 | Beides (`seq` + `type_seq`) | Vorteile beider. Ein Feld mehr pro Nachricht. |
 
 **Folgen:**
-- Die Scope-Regel muss im Nachrichtenschema eindeutig dokumentiert sein, damit die Firmware den richtigen Zähler zurücksetzt. Das Schema `v1` nutzt noch einen gemeinsamen Zähler pro Boot und wird angepasst (ADR 0002).
-- `ref_seq` in `alert` zeigt immer auf einen `data`-Datensatz und bleibt damit eindeutig.
-- Ein Neustart beendet eine laufende Messreihe, weil `run_id` aus `boot_id` abgeleitet ist. Nach dem Reboot beginnt eine neue Messreihe mit `seq = 1`.
+- Die Scope-Regel ist im Nachrichtenschema `v2` dokumentiert, damit die Firmware den richtigen Zähler zurücksetzt.
+- `ref_seq` in `alert` zeigt immer auf einen `data`-Datensatz der Messreihe aus `run` und bleibt damit eindeutig.
+- `run` ist ein Zähler im Flash, pro Gerät eindeutig. Ein Neustart beendet eine laufende Messreihe; sie hat dann keinen Ende-Datensatz und wird von der Pipeline auf `aborted` gesetzt. Nach dem Reboot beginnt jede neue Messreihe mit `seq = 0`.
 
 ---
 
@@ -146,7 +149,9 @@ Jede Statusänderung wird in `run_events` mit Zeitpunkt, altem/neuem Zustand und
 
 ### B2. Fremdschlüssel auf `runs` mit Platzhaltern
 
-Die Datentabellen verweisen per FK auf `runs (device_id, run_id)`. Trifft eine unbekannte `run_id` ein (z. B. `run_start` per MQTT verloren), legt der Ingestor eine Platzhalter-Messreihe an; ein späteres `run_start` (etwa von SD) ergänzt sie.
+Die Datentabellen verweisen per FK auf `runs (device_id, run_id)`. Trifft eine unbekannte `run_id` ein (z. B. der `run`-Start per MQTT verloren), legt der Ingestor eine Platzhalter-Messreihe an; ein späterer Start-Datensatz (etwa von SD) ergänzt sie.
+
+**(angepasst durch ADR 0002)** Dasselbe Muster gilt für `boots` (bis `info` eintrifft) und `sessions` (bis die `session`-Nachricht eintrifft). Die FKs werden sofort geprüft, nicht `DEFERRABLE`.
 
 | Variante | Tradeoff |
 |---|---|
@@ -260,19 +265,35 @@ Die Schätzung beim Ingest ist bewusst einfach: `ts_received` (MQTT) bzw. Import
 
 ## D. TimescaleDB
 
-### D1. Chunk-Intervall: **offen**
+### D1. Chunk-Intervall: 1 Tag, `telemetry` 30 Tage
 
-Randbedingungen: 1–3 Picos gleichzeitig, eine Messreihe dauert höchstens einen Tag. Eine Messreihe liegt damit bei jedem Intervall ≥ 1 Tag in höchstens zwei Chunks. Die Auswertung sollte neben `device_id`/`run_id` auch den Zeitraum aus `runs` filtern, damit nur diese Chunks gelesen werden.
+| Hypertable | Chunk-Intervall |
+|---|---|
+| `raw_messages` | 1 Tag |
+| `tcs_captures` | 1 Tag |
+| `measurements` | 1 Tag |
+| `telemetry` | 30 Tage |
 
-Grobe Schätzung bei 3 Picos:
+**Randbedingungen:** 1–3 Picos gleichzeitig, Messintervall 0,25–1 Hz, eine Messreihe dauert höchstens einen Tag, Host mit 16 GB RAM. Eine Messreihe liegt damit in höchstens zwei Chunks. Die Auswertung filtert neben `device_id`/`run_id` auch den Zeitraum aus `runs`, damit nur diese Chunks gelesen werden.
 
-| Tabelle | pro Tag | 7-Tage-Chunk | 1-Tag-Chunk |
-|---|---|---|---|
-| `measurements` | ~270 MB | ~1,9 GB | ~270 MB |
-| `raw_messages` | ~600–800 MB | ~4–5 GB | ~700 MB |
-| `telemetry` | wenige MB | unkritisch | unnötig klein |
+**Schätzung** für den ungünstigsten Fall (1 Hz, 3 Picos, 4 TCS3448-Messungen pro Zyklus, inklusive Indizes; bei 0,25 Hz ein Viertel):
 
-Faustregel: Ein Chunk samt Indizes sollte in etwa 25 % des RAM passen. Kandidaten: `measurements` 7 Tage (≥ 8 GB RAM) oder 1 Tag, `raw_messages` 1 Tag, `telemetry` 30 Tage. Das Intervall lässt sich später ändern und gilt dann für neue Chunks. Nach der ersten echten Messreihe nachmessen.
+| Tabelle | pro Tag | Chunk 1 Tag | Chunk 7 Tage | Chunk 30 Tage |
+|---|---|---|---|---|
+| `raw_messages` (~2 KB/Nachricht) | ~510 MB | ~0,5 GB | ~3,6 GB | ~15 GB |
+| `tcs_captures` | ~330 MB | ~0,3 GB | ~2,3 GB | ~10 GB |
+| `measurements` | ~65 MB | ~65 MB | ~0,5 GB | ~2 GB |
+| `telemetry` | ~3 MB | ~3 MB | ~20 MB | ~90 MB |
+
+Faustregel: Der aktive Chunk samt Indizes sollte in etwa 25 % des RAM passen (hier 4 GB, real weniger, weil Grafana, Prometheus, Mosquitto, Ergebnis-DB und Auswertung mitlaufen).
+
+| Variante | Tradeoff |
+|---|---|
+| **A: 1 Tag, `telemetry` 30 Tage** ✅ | Viel RAM-Reserve, auch bei höherer Datenrate; passt zu „Messreihe ≤ 1 Tag“. ~180 Chunks pro Tabelle und Halbjahr, unkritisch. |
+| B: 7 Tage, nur `raw_messages` 1 Tag | Weniger Chunks; `tcs_captures` bei ~2,3 GB, eng bei Datenraten über 1 Hz. |
+| C: alles 7 Tage | Am einfachsten; `raw_messages` mit ~3,6 GB nahe am Richtwert. |
+
+Allgemein: Kleinere Chunks halten den aktiven Index im RAM und lesen bei kurzen Zeiträumen weniger, erzeugen aber mehr Chunks (Planungsaufwand ab einigen Tausend) und komprimieren schlechter. Das Intervall lässt sich später ändern und gilt dann für neue Chunks. Nach der ersten echten Messreihe nachmessen.
 
 ### D2. Kompression: vorerst nicht
 
@@ -329,8 +350,7 @@ Rollen legt die erste Migration an, Passwörter kommen aus `.env`; `compose.yaml
 
 ## Offene Punkte
 
-- Chunk-Intervalle festlegen (D1), abhängig vom RAM des Hosts
-- Nachrichtenschema `v1` anpassen: siehe [ADR 0002, Nötige Schemaänderungen](0002-rohdaten-db-spalten.md#nötige-schemaänderungen), dazu Topic-Namen für `session`/`annotation` und fortlaufendes `uptime_ms` (C1)
+- Fortlaufendes `up` in der Firmware sicherstellen (C1). Topics stehen in `schemas/v2/topics.py`. Die Schemaänderungen sind mit `v2` umgesetzt, siehe [ADR 0002](0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2).
 - `compose.yaml`: Service `migrate`, getrennte DB-Zugangsdaten pro Dienst
 
 [`docs/architecture.md`](../architecture.md) ist an ADR 0001 und ADR 0002 angeglichen.

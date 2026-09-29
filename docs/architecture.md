@@ -56,7 +56,7 @@ flowchart LR
 
 ## 3. Datenmodell der Nachrichten
 
-Die verbindliche Definition steht in [`schemas/v1/`](../schemas/v1/). Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
+Die verbindliche Definition steht in [`schemas/v2/`](../schemas/v2/), erzeugt aus Pydantic-Modellen im Firmware-Repo. Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
 
 ### Header jedes Pico-Datensatzes
 
@@ -67,60 +67,71 @@ Die verbindliche Definition steht in [`schemas/v1/`](../schemas/v1/). Hier nur d
 | `dev` | Hardware-ID des Picos, 16 Hex-Zeichen | `device_id` |
 | `fw` | Firmware-Version | `boots.fw` |
 | `boot` | Neustart-Zähler, im Flash gespeichert | `boot_id` |
+| `run` | ID der Messreihe, Zähler im Flash, pro Gerät eindeutig; `null` außerhalb von Messreihen | `run_id` |
 | `seq` | fortlaufende Nummer, Scope siehe unten | `seq` |
 | `up` | monotone Sekunden seit Boot, ms-Auflösung | `uptime_ms` |
 | `ts` | Unix-Sekunden UTC, `null` solange nicht synchronisiert | `ts_device_reported` |
-| `run_id` | ID der Messreihe, von der Firmware vergeben; fehlt außerhalb von Messreihen. **Noch nicht im Schema.** | `run_id` |
 
 Eingesetzt wird der Raspberry Pi Pico 2. `ts` wird in ganzen Sekunden übertragen, ms-Auflösung hat nur `up` (siehe §4.2). `up` darf nicht überlaufen; falls die verwendete Zeitquelle (z. B. `time.ticks_ms()` in MicroPython) periodisch umbricht, führt die Firmware einen eigenen, fortlaufenden Zähler.
 
 ### Datentypen
 
-| `k` | Inhalt | `seq`-Scope | Im Schema |
+**Vom Pico** (mit Header):
+
+| `k` | Inhalt | `seq`-Scope | Tabelle |
 |---|---|---|---|
-| `data` | ein Messzyklus: DHT22, DS18B20, Liste der TCS3448-Messungen | pro Messreihe | ja |
-| `tele` | Gesundheits-Snapshot (~60 s): RAM, CPU-Temperatur, WLAN, MQTT, SD, Puffer, NTP-Status | pro Boot | ja |
-| `alert` | Alarmwechsel (`raised`/`cleared`) mit Wert, Schwelle, Schwere, `ref_seq` | pro Boot | ja |
-| `err` | Fehler eines Firmware-Moduls: `module`, `reason`, `code` | pro Boot | ja |
-| `info` | Konfiguration eines Boots, einmal pro Boot, retained | – (Schlüssel `boot`) | ja |
-| `log` | Log-Level und Nachricht | pro Boot | geplant |
-| Beginn/Ende der Messreihe | geplante Dauer, `session_id`, `end_reason`, Anzahl Datensätze | – (Schlüssel `run_id`) | geplant |
-| `cmd` / `ack` | Steuerbefehle vom Laptop und deren Bestätigung (nur MQTT) | – (Schlüssel `cmd_id`) | geplant |
-| `session` | Anlegen einer Session mit Beschreibung (vom Laptop, nur MQTT) | – (Schlüssel `session_id`) | geplant |
-| `annotation` | zeitgestempelte Notiz zu Pico, Messreihe oder Session (vom Laptop, nur MQTT) | – | geplant |
+| `data` | ein Messzyklus: DHT22, DS18B20, Liste der TCS3448-Messungen | pro Messreihe | `measurements`, `tcs_captures` |
+| `run` | `ev: start` (geplante Dauer, `session`, `cmd_id`) bzw. `ev: end` (`reason`, `n_data`, `cmd_id`) | pro Boot | `runs` |
+| `tele` | Gesundheits-Snapshot (~60 s): RAM, CPU-Temperatur, WLAN, MQTT, SD, Puffer, NTP-Status | pro Boot | `telemetry` |
+| `alert` | Alarmwechsel (`raised`/`cleared`) mit Wert, Schwelle, Schwere, `ref_seq` | pro Boot | `alerts` |
+| `err` | Fehler eines Firmware-Moduls: `module`, `reason`, `code` | pro Boot | `errors` |
+| `log` | Log-Level, Modul und Nachricht | pro Boot | `logs` |
+| `ack` | Bestätigung eines Befehls: `cmd_id`, `res` (`ok`/`rejected`/`error`) | pro Boot | `command_acks` |
+| `info` | Konfiguration eines Boots, einmal pro Boot, retained | pro Boot | `boots` |
+
+**Vom Laptop** (ohne Pico-Header, nur MQTT):
+
+| `k` | Inhalt | Schlüssel | Tabelle |
+|---|---|---|---|
+| `cmd` | `act: start` (`dur`, `session`) bzw. `act: stop` (`run`) | `id` (UUID) | `commands` |
+| `session` | Session mit Titel, Beschreibung, Aufbau | `id` (UUID) | `sessions` |
+| `annotation` | zeitgestempelte Notiz zu Pico, Messreihe oder Session | `id` (UUID) | `annotations` |
 
 Einen eigenen Sync-Typ gibt es nicht; die letzte Synchronisation steht in `tele.ntp`.
 
-`seq` zählt **pro Typ**, damit sich Verluste je Typ direkt erkennen lassen und Typen mit nur einem Übertragungsweg keine Scheinlücken erzeugen. Messwerte gibt es nur in Messreihen und zählen daher pro Messreihe, alle anderen gezählten Typen pro Boot. Ein Neustart beendet eine laufende Messreihe. **Das Schema `v1` nutzt noch einen gemeinsamen Zähler pro Boot und wird angepasst.**
+`seq` zählt **pro Typ**, damit sich Verluste je Typ direkt erkennen lassen und Typen mit nur einem Übertragungsweg keine Scheinlücken erzeugen. Messwerte gibt es nur in Messreihen und zählen daher pro Messreihe ab 0, alle anderen Typen pro Boot. Unique-Key laut Schema: `(dev, run, seq)` für `data`, `(dev, boot, k, seq)` sonst. `run_end.n_data` nennt die Anzahl der `data`-Datensätze; ihre `seq` laufen von 0 bis `n_data − 1`. Ein Neustart beendet eine laufende Messreihe.
 
-Die nötigen Schemaänderungen stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#nötige-schemaänderungen).
-
-Ändert sich das Format, entsteht eine neue Schema-Version (`v2/`). Der Parser muss alle Versionen lesen können, damit ältere SD-Karten importierbar bleiben.
+Ändert sich das Format brechend, entsteht eine neue Schema-Version. Die Änderungen `v1` → `v2` stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2). Der Parser muss alle Versionen lesen können, damit ältere SD-Karten importierbar bleiben.
 
 ## 4. Komponenten
 
 ### 4.1 MQTT-Broker (Mosquitto)
 
-Topic-Struktur:
+Die Topics sind in [`schemas/v2/topics.py`](../schemas/v2/topics.py) definiert (eine Quelle für die Konstanten der Firmware und die AsyncAPI-Beschreibung). Alle mit QoS 1.
 
-```
-thesis/<device_id>/data
-thesis/<device_id>/tele
-thesis/<device_id>/alert/<id>     Alarmwechsel, <id> = Alarm-ID
-thesis/<device_id>/err
-thesis/<device_id>/log
-thesis/<device_id>/info           Boot-Konfiguration, retained
-thesis/<device_id>/run            Start/Ende einer Messreihe
-thesis/<device_id>/status         online/offline per Last Will, retained
-thesis/<device_id>/cmd            Befehl an einen Pico
-thesis/<device_id>/cmd/ack        Bestätigung vom Pico
-thesis/all/cmd                    Befehl an alle Picos
-```
+| Topic | Payload (`k`) | Sender → Empfänger | Retained |
+|---|---|---|---|
+| `thesis/<device_id>/data` | `data` | Pico → Pipeline | nein |
+| `thesis/<device_id>/tele` | `tele` | Pico → Pipeline | nein |
+| `thesis/<device_id>/alert/<alarm_id>` | `alert` | Pico → Pipeline | **ja**, ein Sub-Topic pro Alarm hält dessen aktuellen Zustand |
+| `thesis/<device_id>/err` | `err` | Pico → Pipeline | nein |
+| `thesis/<device_id>/log` | `log` | Pico → Pipeline | nein |
+| `thesis/<device_id>/info` | `info` | Pico → Pipeline | **ja** |
+| `thesis/<device_id>/run` | `run` | Pico → Pipeline | nein |
+| `thesis/<device_id>/status` | Klartext `online` / `offline` (Last Will) | Pico → Pipeline | **ja** |
+| `thesis/<device_id>/cmd` | `cmd` | Laptop → Pico | nein |
+| `thesis/all/cmd` | `cmd` | Laptop → alle Picos | nein |
+| `thesis/<device_id>/cmd/ack` | `ack` | Pico → Pipeline | nein |
+| `thesis/laptop/session` | `session` | Laptop → Pipeline | nein |
+| `thesis/laptop/annotation` | `annotation` | Laptop → Pipeline | nein |
 
-- QoS 1 mit persistenter Session. Duplikate sind unkritisch, weil `seq` sie erkennbar macht. In `raw_messages` bleiben sie erhalten, damit sich die Duplikatrate messen lässt.
+`all` und `laptop` können nicht mit einer `device_id` kollidieren, weil diese aus 16 Hex-Zeichen besteht.
+
+- QoS 1 mit persistenter Session. Duplikate sind unkritisch, weil `seq` bzw. die UUID sie erkennbar macht. In `raw_messages` bleiben sie erhalten, damit sich die Duplikatrate messen lässt.
+- **Retained-Nachrichten** (`info`, `alert/<alarm_id>`, `status`) stellt der Broker bei jedem (Re-)Connect des Ingestors erneut zu. Sie landen als weiterer Empfang in `raw_messages`; in den Datentabellen verhindert der Unique-Key doppelte Zeilen.
 - Jeder Pico hat eine eigene Client-ID.
 - Last Will & Testament meldet, wenn ein Pico offline geht.
-- **ACLs:** Ein Pico darf nur unter seiner eigenen `device_id` publizieren und nur seine eigenen `cmd`-Topics sowie `thesis/all/cmd` abonnieren. Auf `cmd`-Topics publiziert nur der Laptop bzw. ein späterer Control-Service.
+- **ACLs:** Ein Pico darf nur unter seiner eigenen `device_id` publizieren und nur seine eigenen `cmd`-Topics sowie `thesis/all/cmd` abonnieren. Auf `cmd`-Topics und `thesis/laptop/#` publiziert nur der Laptop bzw. ein späterer Control-Service.
 
 ### 4.2 Zeitsynchronisation
 
@@ -131,7 +142,7 @@ Die interne RTC des Picos verliert beim Stromausfall die Zeit, und der Quarz dri
 - Einen eigenen Sync-Datensatz gibt es nicht. `tele.ntp` meldet `last_up` (Uptime der letzten erfolgreichen Synchronisation) und `last_corr` (dabei angewendete Korrektur), per MQTT und auf der SD-Karte.
 - Eine Messreihe startet möglichst nach erfolgreicher Synchronisation, ist aber auch ohne erlaubt.
 
-**Unsynchronisierte Zeitstempel.** Ohne Synchronisation meldet ein Pico unplausible Zeiten (z. B. 2021-01-01). Weil `ts_device` die Zeitspalte der Hypertables ist, würden solche Zeilen in alten Chunks landen. Der Ingest speichert deshalb drei Spalten:
+**Unsynchronisierte Zeitstempel.** Ohne Synchronisation sendet der Pico `ts = null`. Weil `ts_device` die Zeitspalte der Hypertables ist und nicht leer sein darf, speichert der Ingest drei Spalten:
 
 | Spalte | Bedeutung |
 |---|---|
@@ -156,9 +167,9 @@ Für längeren Offline-Betrieb wäre ein externes RTC-Modul mit Batterie (z. B. 
 
 Die Laptop-CLI (`src/pipeline/control/`) sendet `start`- und `stop`-Befehle über MQTT.
 
-- **Start:** mit `duration_s` und optional einer gemeinsamen `session_id` für mehrere Picos. Ohne Angabe gilt die Standarddauer aus der Pico-Konfiguration.
-- **Stopp:** nennt die `run_id`. Passt sie nicht zur laufenden Messreihe, ignoriert der Pico den Befehl.
-- Jeder Befehl trägt eine eindeutige `cmd_id`. Der Pico antwortet mit einem `ack`.
+- **Start** (`act: start`): mit `dur` und optional einer gemeinsamen `session` für mehrere Picos. `dur = null` bedeutet die Standarddauer aus der Pico-Konfiguration. Die `run`-ID vergibt der Pico.
+- **Stopp** (`act: stop`): nennt `run`. Passt sie nicht zur laufenden Messreihe, lehnt der Pico ab (`ack` mit `res: rejected`).
+- Jeder Befehl trägt eine eindeutige `id` (UUID). Jeder Pico, der ihn erhält, antwortet mit einem `ack` (`cmd_id`, `res`); bei `thesis/all/cmd` also ein Ack pro Pico. Der `run`-Datensatz nennt die `cmd_id`, die ihn ausgelöst hat.
 - **Befehle werden nie retained gesendet**, sonst würde ein alter Stopp nach einem Reconnect die nächste Messreihe beenden.
 - Der Ingestor schreibt alle Befehle und Acks mit. So ist nachvollziehbar, wer wann gestoppt hat.
 - **Sessions und Annotationen** legt die CLI ebenfalls über MQTT an (Typen `session` und `annotation`). Der Ingestor schreibt sie in die Rohdaten-DB. Die CLI braucht dadurch keinen DB-Zugang, und es bleibt bei einem Schreibweg.
@@ -169,9 +180,9 @@ Später kann ein Control-Service mit REST-API und Web-Oberfläche dazukommen. Da
 
 **MQTT-Ingestor** (`src/pipeline/ingest_mqtt/`)
 
-- Abonniert `thesis/+/#`, dadurch funktionieren neue Picos ohne Konfiguration. Unbekannte Picos legt er beim ersten Kontakt in `devices` an, unbekannte Boots als Platzhalter in `boots`, bis `info` eintrifft.
+- Abonniert `thesis/+/#`, dadurch funktionieren neue Picos ohne Konfiguration; das Abo umfasst auch `thesis/all/cmd` und `thesis/laptop/#`. Das Ziel eines Befehls ergibt sich aus dem Topic (`thesis/all/cmd` → alle). Unbekannte Picos legt er beim ersten Kontakt in `devices` an, unbekannte Boots als Platzhalter in `boots`, bis `info` eintrifft.
 - Schreibt gepuffert, etwa einmal pro Sekunde als Batch.
-- Trifft eine unbekannte `run_id` ein (z. B. weil der Beginn der Messreihe verloren ging), legt er eine Platzhalter-Messreihe an. Ein späterer Beginn, etwa von der SD-Karte, ergänzt sie.
+- Trifft eine unbekannte `run_id` ein (z. B. weil der Beginn der Messreihe verloren ging), legt er eine Platzhalter-Messreihe an. Ein späterer Beginn, etwa von der SD-Karte, ergänzt sie. Genauso bei einer unbekannten `session_id`: Platzhalter in `sessions`, bis die `session`-Nachricht eintrifft. Platzhalter, die nach einer Frist noch offen sind, zeigt Grafana an.
 - Schreibt einen `data`-Datensatz in `measurements` und seine TCS3448-Messungen in `tcs_captures`, in derselben Transaktion.
 - Setzt eine Messreihe auf `aborted`, wenn nach geplanter Dauer plus Kulanzzeit weder das Ende der Messreihe noch neue Daten gekommen sind.
 
@@ -180,7 +191,7 @@ Später kann ein Control-Service mit REST-API und Web-Oberfläche dazukommen. Da
 - Aufruf per CLI oder über einen überwachten Ordner (`data/sd_inbox/`).
 - Berechnet einen Hash der Datei. Dieselbe Datei wird nicht zweimal importiert. Jede Datei bekommt eine Zeile in `imports`.
 - Legt die Originaldatei im Archiv ab (`data/archive/`).
-- Prüft die Vollständigkeit über das Ende der Messreihe (Anzahl Datensätze).
+- Prüft die Vollständigkeit über das Ende der Messreihe (`n_data`).
 - Toleriert eine abgeschnittene letzte Zeile (Stromausfall): Sie wird verworfen, protokolliert und der Import als „unvollständig“ markiert.
 - Fehlerhafte Zeilen brechen den Import nicht ab. Sie stehen in `raw_messages` mit Fehlervermerk.
 - Setzt nach dem Import `sd_imported_at` der Messreihe.
@@ -277,6 +288,7 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | `logs` | normal | Log-Meldungen der Picos (`log`) |
 | `commands`, `command_acks` | normal | Befehle und Acks, ein Befehl kann mehrere Acks haben |
 | `devices` | normal | Picos, automatisch angelegt; `last_seen` und Name als View |
+| `device_status` | normal | Verlauf online/offline aus `status` (Last Will); retained Zustellungen markiert |
 | `boots` | normal | Konfiguration pro Boot (`info`): Firmware, Sensoren, LEDs, Messablauf |
 | `runs` | normal | Messreihen: `state`, `end_reason`, `sd_imported_at`, verweist auf `boots` |
 | `run_events` | normal | Statushistorie der Messreihen |
@@ -302,7 +314,7 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 
 - Unique-Keys auf Hypertables müssen die Zeitspalte enthalten, daher `ts_device` im Deduplizierungs-Schlüssel.
 - Zeitspalte für die Aufteilung ist `ts_device` als beste bekannte Gerätezeit (§4.2). `ts_received` wäre beim SD-Import der Importzeitpunkt. Nur `raw_messages` nutzt `ts_received`, weil fehlerhafte Nachrichten kein lesbares `ts_device` haben.
-- Chunk-Intervall: noch offen. Bei 1–3 Picos und Messreihen von höchstens einem Tag liegt eine Messreihe bei jedem Intervall ab 1 Tag in höchstens zwei Chunks. Das Intervall richtet sich nach dem RAM des Hosts und lässt sich später ändern.
+- Chunk-Intervall: 1 Tag für `raw_messages`, `tcs_captures` und `measurements`, 30 Tage für `telemetry` (ADR 0001, D1). Bei 1–3 Picos, 0,25–1 Hz und 16 GB RAM bleibt der aktive Chunk weit unter dem Richtwert von ~25 % des RAM; eine Messreihe liegt in höchstens zwei Chunks. Das Intervall lässt sich später für neue Chunks ändern.
 - Kompression und Continuous Aggregates sind vorerst nicht aktiviert. So treffen späte SD-Importe nie komprimierte Chunks. Bei späterer Aktivierung: `segmentby (device_id, run_id, source)` für `measurements` und `tcs_captures`.
 - Kompression, Continuous Aggregates und Policies stehen unter der Timescale License (Community Edition). Sie ist für den Eigenbetrieb kostenlos.
 
@@ -317,7 +329,7 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 
 **Dashboards:**
 
-1. Flottenübersicht: alle Picos, online/offline, Akku, RSSI, letzte Nachricht
+1. Flottenübersicht: alle Picos, online/offline (`device_status`), Akku, RSSI, letzte Nachricht, offene Platzhalter
 2. Messreihe live, filterbar nach `device_id` und `run_id`
 3. Auswertung: Ergebnisse pro Messreihe, Vergleich MQTT ↔ SD
 4. Pipeline-Gesundheit: Durchsatz, Fehler, Latenzen
@@ -330,7 +342,7 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | Alarm | Erkannt von | Grafana-Regel auf |
 |---|---|---|
 | Schwellwerte (z. B. Temperatur, Luftfeuchte) | Pico, sendet `alert` | `alerts` |
-| Pico offline | Pipeline | ausbleibende Daten in `telemetry` („No data“) |
+| Pico offline | Broker (Last Will) bzw. Pipeline | `device_status` = `offline` (sofort); zusätzlich ausbleibende Daten in `telemetry` („No data“), falls die Verbindung hängt, ohne dass der Broker sie trennt |
 | Datenlücken in einer laufenden Messreihe | Pipeline | Lücken in `measurements.seq` |
 
 ## 8. Betrieb
