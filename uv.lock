@@ -427,6 +427,14 @@ wheels = [
 ]
 
 [[package]]
+name = "datenspec"
+version = "0.1.0"
+source = { git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec?tag=v0.1.0#e9df8c0125334ff37c0be8a0368e52f439347969" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[[package]]
 name = "debugpy"
 version = "1.8.22"
 source = { registry = "https://pypi.org/simple" }
@@ -2164,6 +2172,7 @@ name = "thesis-datenpipeline"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "datenspec" },
     { name = "numpy" },
     { name = "paho-mqtt" },
     { name = "pandas" },
@@ -2196,6 +2205,7 @@ notebooks = [
 
 [package.metadata]
 requires-dist = [
+    { name = "datenspec", git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec?tag=v0.1.0" },
     { name = "numpy", specifier = ">=2.5.3" },
     { name = "paho-mqtt", specifier = ">=2.1.0" },
     { name = "pandas", specifier = ">=3.0.6" },

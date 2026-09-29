@@ -5,6 +5,7 @@ description = "Datenpipeline: Pico-Messdaten per MQTT und SD-Karte annehmen, spe
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "datenspec",
     "numpy>=2.5.3",
     "paho-mqtt>=2.1.0",
     "pandas>=3.0.6",
@@ -27,6 +28,9 @@ build-backend = "uv_build"
 # Das Paket heißt anders als das Projekt: src/pipeline/ statt
 # src/thesis_datenpipeline/.
 module-name = "pipeline"
+
+[tool.uv.sources]
+datenspec = { git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec", tag = "v0.1.0" }
 
 [dependency-groups]
 dev = [
