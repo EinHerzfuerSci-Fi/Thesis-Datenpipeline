@@ -1,0 +1,32 @@
+# Datasources für Grafana. Die ${...}-Werte setzt compose.yaml aus .env.
+apiVersion: 1
+
+datasources:
+  - name: Rohdaten
+    uid: rohdaten
+    type: grafana-postgresql-datasource
+    url: db-raw:5432
+    user: ${RAW_DB_USER}
+    isDefault: true
+    jsonData:
+      database: ${RAW_DB_NAME}
+      sslmode: disable
+      timescaledb: true
+    secureJsonData:
+      password: ${RAW_DB_PASSWORD}
+
+  - name: Ergebnisse
+    uid: ergebnisse
+    type: grafana-postgresql-datasource
+    url: db-results:5432
+    user: ${RESULTS_DB_USER}
+    jsonData:
+      database: ${RESULTS_DB_NAME}
+      sslmode: disable
+    secureJsonData:
+      password: ${RESULTS_DB_PASSWORD}
+
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090

@@ -1,0 +1,14 @@
+# Prometheus sammelt die Metriken der Pipeline-Services.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Solange die Services nicht laufen (Profil "pipeline"), stehen diese
+  # Ziele in Prometheus auf "down".
+  - job_name: pipeline
+    static_configs:
+      - targets: ["ingestor:8000", "sd-importer:8000", "evaluator:8000"]

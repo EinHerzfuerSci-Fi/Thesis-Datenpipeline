@@ -1,0 +1,10 @@
+# Lädt alle Dashboards aus infra/grafana/dashboards/ (in compose.yaml nach
+# /var/lib/grafana/dashboards eingebunden).
+apiVersion: 1
+
+providers:
+  - name: thesis
+    folder: Thesis
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

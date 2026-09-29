@@ -1,0 +1,12 @@
+# Nur pyproject.toml, uv.lock, README.md und src/ gehören ins Image.
+.git
+.venv
+.env
+data/
+notebooks/
+tests/
+docs/
+simulator/
+**/__pycache__
+**/.ruff_cache
+**/.pytest_cache

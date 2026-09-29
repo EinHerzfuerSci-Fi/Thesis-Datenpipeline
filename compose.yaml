@@ -1,0 +1,146 @@
+name: thesis-datenpipeline
+
+x-pipeline: &pipeline
+  build:
+    context: .
+    dockerfile: infra/docker/Dockerfile
+    secrets:
+      - github_token
+  image: thesis-datenpipeline:latest
+  profiles: [pipeline]
+  restart: unless-stopped
+  environment:
+    MQTT_HOST: mosquitto
+    MQTT_PORT: 1883
+    RAW_DB_HOST: db-raw
+    RAW_DB_PORT: 5432
+    RAW_DB_NAME: ${RAW_DB_NAME:?in .env setzen}
+    RAW_DB_USER: ${RAW_DB_USER:?in .env setzen}
+    RAW_DB_PASSWORD: ${RAW_DB_PASSWORD:?in .env setzen}
+    RESULTS_DB_HOST: db-results
+    RESULTS_DB_PORT: 5432
+    RESULTS_DB_NAME: ${RESULTS_DB_NAME:?in .env setzen}
+    RESULTS_DB_USER: ${RESULTS_DB_USER:?in .env setzen}
+    RESULTS_DB_PASSWORD: ${RESULTS_DB_PASSWORD:?in .env setzen}
+    METRICS_PORT: 8000
+  depends_on:
+    mosquitto:
+      condition: service_healthy
+    db-raw:
+      condition: service_healthy
+    db-results:
+      condition: service_healthy
+
+services:
+  # Infra
+
+  mosquitto:
+    image: eclipse-mosquitto:2.1
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./infra/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data
+    healthcheck:
+      test: ["CMD", "mosquitto_sub", "-t", "$$SYS/broker/uptime", "-C", "1", "-W", "3"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  db-raw:
+    image: timescale/timescaledb:2.30.1-pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${RAW_DB_NAME:?in .env setzen}
+      POSTGRES_USER: ${RAW_DB_USER:?in .env setzen}
+      POSTGRES_PASSWORD: ${RAW_DB_PASSWORD:?in .env setzen}
+      TIMESCALEDB_TELEMETRY: "off"
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - db-raw-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  db-results:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${RESULTS_DB_NAME:?in .env setzen}
+      POSTGRES_USER: ${RESULTS_DB_USER:?in .env setzen}
+      POSTGRES_PASSWORD: ${RESULTS_DB_PASSWORD:?in .env setzen}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - db-results-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  grafana:
+    image: grafana/grafana-oss:13.0.2
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?in .env setzen}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?in .env setzen}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      RAW_DB_NAME: ${RAW_DB_NAME}
+      RAW_DB_USER: ${RAW_DB_USER}
+      RAW_DB_PASSWORD: ${RAW_DB_PASSWORD}
+      RESULTS_DB_NAME: ${RESULTS_DB_NAME}
+      RESULTS_DB_USER: ${RESULTS_DB_USER}
+      RESULTS_DB_PASSWORD: ${RESULTS_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      db-raw:
+        condition: service_healthy
+      db-results:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.15.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  ingestor:
+    <<: *pipeline
+    command: ["python", "-m", "pipeline.ingest_mqtt"]
+
+  sd-importer:
+    <<: *pipeline
+    command: ["python", "-m", "pipeline.sd_import", "watch", "/data/sd_inbox"]
+    volumes:
+      - ./data/sd_inbox:/data/sd_inbox
+      - ./data/archive:/data/archive
+
+  evaluator:
+    <<: *pipeline
+    command: ["python", "-m", "pipeline.evaluation"]
+    volumes:
+      - ./data/exports:/data/exports
+
+volumes:
+  mosquitto-data:
+  db-raw-data:
+  db-results-data:
+  grafana-data:
+  prometheus-data:
+
+secrets:
+  github_token:
+    environment: GITHUB_TOKEN
