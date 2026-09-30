@@ -1,4 +1,4 @@
-# Nur pyproject.toml, uv.lock, README.md und src/ gehören ins Image.
+# Ins Image gehören pyproject.toml, uv.lock, README.md, src/ und db/ (SQL-Migrationen).
 .git
 .venv
 .env

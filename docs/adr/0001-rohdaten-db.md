@@ -110,7 +110,8 @@ Jede Messgröße ist eine eigene typisierte Spalte in `measurements`.
 | Typ | Scope | Unique-Key |
 |---|---|---|
 | `data` | pro Messreihe, ab 0 | `(device_id, run_id, seq, source, ts_device)` |
-| `tele`, `alert`, `err`, `log`, `ack` | pro Boot | `(device_id, boot_id, seq, source, ts_device)`, `run_id` optional |
+| `tele` | pro Boot | `(device_id, boot_id, seq, source, ts_device)` (Hypertable), `run_id` optional |
+| `alert`, `err`, `log`, `ack` | pro Boot | `(device_id, boot_id, seq, source)` (normale Tabellen, ohne `ts_device`), `run_id` optional |
 | `info` | pro Boot | landet in `boots`, Schlüssel `(device_id, boot_id)` |
 | `run` (`ev: start/end`) | pro Boot | landet in `runs`, Schlüssel `(device_id, run_id)`; `seq` als `seq_start`/`seq_end` |
 | `cmd`, `session`, `annotation` (vom Laptop) | kein `seq` | Schlüssel `id` (UUID) |
@@ -236,7 +237,7 @@ Messreihen ohne erfolgreiche Synchronisation sind erlaubt. Die Datentabellen ent
 | `ts_device_reported` | vom Pico gemeldeter Originalwert |
 | `ts_quality` | `synced` / `estimated` |
 
-Die Schätzung beim Ingest ist bewusst einfach: `ts_received` (MQTT) bzw. Import-Zeitpunkt (SD), jeweils zurückgerechnet über `uptime_ms`. Bessere Schätzungen liefert das Korrekturmodell (C3). `ts_quality` ist `synced`, wenn der Pico `ts` gesetzt hat.
+Die Schätzung beim Ingest ist bewusst einfach: `ts_device = boots.ts_anchor + up`. Der Anker (`ts_received − up` bzw. `Import-Zeitpunkt − up` beim ersten Kontakt mit dem Boot) wird einmal gesetzt und nie geändert, damit die Schätzung für denselben Datensatz immer gleich ist und Duplikate trotz `ts_device` im Schlüssel erkannt werden. **(angepasst durch ADR 0002)** Bessere Schätzungen liefert das Korrekturmodell (C3). `ts_quality` ist `synced`, wenn der Pico `ts` gesetzt hat.
 
 | Variante | Tradeoff |
 |---|---|
@@ -345,7 +346,7 @@ Nummerierte SQL-Dateien in `db/raw/migrations/` (`001_…sql`, …), angewendet 
    - führt `db/raw/bootstrap.sql` aus (bzw. `db/results/bootstrap.sql`): `CREATE EXTENSION IF NOT EXISTS timescaledb`, Rollen mit `LOGIN` anlegen, falls sie fehlen (`DO`-Blöcke, da es kein `CREATE ROLE IF NOT EXISTS` gibt), `migrator` zum Owner der Datenbank machen (seit PostgreSQL 15 darf sonst nur der DB-Owner in `public` anlegen).
    - setzt danach die Passwörter aus `.env` per `ALTER ROLE … PASSWORD …` (Python, da SQL `.env` nicht lesen kann).
    - `bootstrap.sql` liegt **außerhalb** von `migrations/`, läuft nicht über `schema_migrations`, muss idempotent sein und darf sich ändern.
-2. **Migrationen als `migrator`**: jede fehlende Datei in einer eigenen Transaktion, zusammen mit dem Eintrag in `schema_migrations` (Dateiname, SHA-256, Zeitpunkt). Ein Advisory Lock verhindert parallele Läufe. Die erste Migration `001_base.sql` enthält Domains (`device_id_t`, `source_t`, `ts_quality_t`), `USAGE` auf `public` und Default Privileges; Extension und Rollen stehen dort nicht, weil `migrator` sie nicht anlegen darf.
+2. **Migrationen als `migrator`**: jede fehlende Datei in einer eigenen Transaktion, zusammen mit dem Eintrag in `schema_migrations` (Dateiname, SHA-256, Zeitpunkt). Ein Advisory Lock verhindert parallele Läufe. Die erste Migration `001_base.sql` enthält Domains (`device_id_t`, `source_t`, `ts_quality_t`), `USAGE` auf `public` und Default Privileges; Extension und Rollen stehen dort nicht, weil `migrator` sie nicht anlegen darf. `schema_migrations` legt das Skript vor `001` an; die Default Privileges greifen dort deshalb nicht, und die Tabelle ist bewusst nur für `migrator` lesbar (Buchhaltung des Skripts, der Stand steht in der Ausgabe von `migrate`).
 
 | Variante für den Bootstrap | Tradeoff |
 |---|---|
@@ -363,7 +364,7 @@ Rollen gelten pro PostgreSQL-Server. Rohdaten- und Ergebnis-DB laufen in getrenn
 
 **Hypertables mit der neuen Schreibweise:**
 
-`CREATE TABLE … WITH (tsdb.hypertable, tsdb.partition_column = '…', tsdb.columnstore = false)`, das Chunk-Intervall per `set_chunk_time_interval()` direkt danach, falls die Version dafür keine `WITH`-Option hat.
+`CREATE TABLE … WITH (tsdb.hypertable, tsdb.partition_column = '…', tsdb.chunk_interval = '1 day', tsdb.columnstore = false)`. `tsdb.chunk_interval` ist in TimescaleDB 2.30 vorhanden (geprüft 2026-09-30); `set_chunk_time_interval()` ist nicht nötig.
 
 | Variante | Tradeoff |
 |---|---|
@@ -405,6 +406,6 @@ Nach dem Anlegen prüfen: `timescaledb_information.jobs` darf keine Columnstore-
 ## Offene Punkte
 
 - Fortlaufendes `up` in der Firmware sicherstellen (C1). Topics stehen in `schemas/v2/topics.py`. Die Schemaänderungen sind mit `v2` umgesetzt, siehe [ADR 0002](0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2).
-- `compose.yaml`: Service `migrate`, getrennte DB-Zugangsdaten pro Dienst
+- Umgesetzt in `compose.yaml`: `ingestor` und `sd-importer` melden sich als `ingestor` an, `evaluator` als `evaluator`, Grafana als `grafana_ro`; nur `migrate` nutzt den Superuser
 
 [`docs/architecture.md`](../architecture.md) ist an ADR 0001 und ADR 0002 angeglichen.

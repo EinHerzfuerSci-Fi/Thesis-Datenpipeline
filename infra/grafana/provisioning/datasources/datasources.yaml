@@ -1,4 +1,5 @@
 # Datasources für Grafana. Die ${...}-Werte setzt compose.yaml aus .env.
+# Rohdaten: Rolle grafana_ro (nur SELECT), siehe docs/adr/0001-rohdaten-db.md (E2).
 apiVersion: 1
 
 datasources:

@@ -152,7 +152,7 @@ Die interne RTC des Picos verliert beim Stromausfall die Zeit, und der Quarz dri
 | `ts_device_reported` | vom Pico gemeldeter Originalwert |
 | `ts_quality` | `synced` oder `estimated` |
 
-Beim Ingest ist `ts_device` = `ts`, also sekundengenau. Fehlt `ts`, wird geschätzt: `ts_received` (MQTT) bzw. Import-Zeitpunkt (SD), zurückgerechnet über `up`. Für reine SD-Messreihen ist diese Schätzung grob, bis das Korrekturmodell greift.
+Beim Ingest ist `ts_device` = `ts`, also sekundengenau. Fehlt `ts`, wird geschätzt: `ts_device = boots.ts_anchor + up`. Den Anker setzt der Ingestor beim ersten Kontakt mit einem Boot (`ts_received − up`, beim SD-Import `Import-Zeitpunkt − up`) und ändert ihn nie; so ist die Schätzung für denselben Datensatz immer gleich, und Duplikate werden trotz `ts_device` im Schlüssel erkannt. Für reine SD-Messreihen ist diese Schätzung grob, bis das Korrekturmodell greift.
 
 **Zeitkorrektur.** Die ms-genaue und driftkorrigierte Zeit entsteht erst in der Auswertung, auch für Daten, die nur auf der SD-Karte liegen:
 
@@ -207,9 +207,11 @@ Später kann ein Control-Service mit REST-API und Web-Oberfläche dazukommen. Da
 - Unique-Keys pro Tabelle machen jeden Import idempotent:
   - `measurements`: `(device_id, run_id, seq, source, ts_device)`
   - `tcs_captures`: `(device_id, run_id, seq, capture_idx, source, ts_device)`
-  - `telemetry`, `alerts`, `errors`, `logs`: `(device_id, boot_id, seq, source, ts_device)`
+  - `telemetry`: `(device_id, boot_id, seq, source, ts_device)`
+  - `alerts`, `errors`, `logs`, `command_acks`: `(device_id, boot_id, seq, source)`
+  - In Hypertables muss `ts_device` im Schlüssel stehen; der feste Anker pro Boot macht die geschätzte Zeit für denselben Datensatz reproduzierbar.
   - `boots`: `(device_id, boot_id)`
-  - `commands`: `cmd_id`, `command_acks`: `(cmd_id, device_id)`
+  - `commands`: `cmd_id`; `command_acks` zusätzlich `UNIQUE (cmd_id, device_id, source)`
 
 ### 4.5 Auswertung
 
@@ -416,8 +418,8 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 ## 10. Offene Punkte
 
 - Datenbankschema der Ergebnis-DB ausarbeiten, inkl. Umrechnung der TCS3448-Rohcounts
-- Migrationen und Migrationsskript umsetzen; Dockerfile (`db/` ins Image), `.dockerignore`-Kommentar
-- `compose.yaml`: Service `migrate`, eigene DB-Zugangsdaten pro Dienst
+- Rollen der Ergebnis-DB festlegen; bis dahin melden sich Dienste und Grafana dort als Superuser an
+- Integrationstest für `pipeline.migrate`
 - Konkrete Auswertungen und Fehlerrechnung definieren
 - Entscheidung Pico-Firmware: eigenes Repo oder `firmware/` in diesem Repo
 - Bedarf für ein RTC-Modul bei längerem Offline-Betrieb klären
