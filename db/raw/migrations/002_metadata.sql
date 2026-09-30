@@ -9,6 +9,8 @@ CREATE TABLE boots (
     device_id device_id_t NOT NULL REFERENCES devices,
     boot_id integer NOT NULL CHECK (boot_id >= 0),
     is_placeholder boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    ts_anchor timestamptz NOT NULL,
 
     fw text NULL,
     device_name text NULL,
@@ -51,6 +53,10 @@ CREATE TABLE boots (
 
     CONSTRAINT boots_sd_free_le_total CHECK (sd_free_b <= sd_total_b),
 
+    CONSTRAINT boots_ts_quality_matches_reported CHECK (
+        (ts_quality = 'synced') = (ts_device_reported IS NOT NULL)
+    ),
+
     CONSTRAINT boots_info_complete CHECK (
         is_placeholder
         OR (fw IS NOT NULL
@@ -68,11 +74,15 @@ CREATE TABLE sessions (
     session_id uuid PRIMARY KEY,
     is_placeholder boolean NOT NULL DEFAULT false,
     title text NULL,
+    variety text NULL
+        CONSTRAINT sessions_variety_values
+        CHECK (variety IN ('normal', 'calibration', 'functional', 'flowrate')),
     created_at timestamptz NULL,
     ts_received timestamptz NOT NULL,
 
     CONSTRAINT sessions_info_complete CHECK (
-        is_placeholder OR (title IS NOT NULL AND created_at IS NOT NULL)
+        is_placeholder
+        OR (title IS NOT NULL AND variety IS NOT NULL AND created_at IS NOT NULL)
     )
 );
 
@@ -82,6 +92,7 @@ CREATE TABLE runs (
     boot_id integer NOT NULL,
     session_id uuid NULL REFERENCES sessions,
     is_placeholder boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now(),
 
     planned_duration_s integer NULL CHECK (planned_duration_s > 0),
     start_cmd_id uuid NULL,

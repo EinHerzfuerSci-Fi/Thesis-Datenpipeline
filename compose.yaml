@@ -1,5 +1,21 @@
 name: thesis-datenpipeline
 
+# Gemeinsame Umgebung der Pipeline-Services. RAW_DB_USER/RAW_DB_PASSWORD setzt jeder
+# Service selbst: die DB-Rolle, mit der er sich anmeldet (ADR 0001, E2).
+x-pipeline-env: &pipeline-env
+  MQTT_HOST: mosquitto
+  MQTT_PORT: 1883
+  RAW_DB_HOST: db-raw
+  RAW_DB_PORT: 5432
+  RAW_DB_NAME: ${RAW_DB_NAME:?in .env setzen}
+  # Rollen der Ergebnis-DB folgen mit ihrem Entwurf; bis dahin der Superuser.
+  RESULTS_DB_HOST: db-results
+  RESULTS_DB_PORT: 5432
+  RESULTS_DB_NAME: ${RESULTS_DB_NAME:?in .env setzen}
+  RESULTS_DB_USER: ${RESULTS_DB_USER:?in .env setzen}
+  RESULTS_DB_PASSWORD: ${RESULTS_DB_PASSWORD:?in .env setzen}
+  METRICS_PORT: 8000
+
 x-pipeline: &pipeline
   build:
     context: .
@@ -9,20 +25,6 @@ x-pipeline: &pipeline
   image: thesis-datenpipeline:latest
   profiles: [pipeline]
   restart: unless-stopped
-  environment:
-    MQTT_HOST: mosquitto
-    MQTT_PORT: 1883
-    RAW_DB_HOST: db-raw
-    RAW_DB_PORT: 5432
-    RAW_DB_NAME: ${RAW_DB_NAME:?in .env setzen}
-    RAW_DB_USER: ${RAW_DB_USER:?in .env setzen}
-    RAW_DB_PASSWORD: ${RAW_DB_PASSWORD:?in .env setzen}
-    RESULTS_DB_HOST: db-results
-    RESULTS_DB_PORT: 5432
-    RESULTS_DB_NAME: ${RESULTS_DB_NAME:?in .env setzen}
-    RESULTS_DB_USER: ${RESULTS_DB_USER:?in .env setzen}
-    RESULTS_DB_PASSWORD: ${RESULTS_DB_PASSWORD:?in .env setzen}
-    METRICS_PORT: 8000
   depends_on:
     mosquitto:
       condition: service_healthy
@@ -30,6 +32,8 @@ x-pipeline: &pipeline
       condition: service_healthy
     db-results:
       condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
 
 services:
   # Infra
@@ -91,8 +95,9 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?in .env setzen}
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       RAW_DB_NAME: ${RAW_DB_NAME}
-      RAW_DB_USER: ${RAW_DB_USER}
-      RAW_DB_PASSWORD: ${RAW_DB_PASSWORD}
+      # Nur lesend; die Rolle legt der Service migrate an.
+      RAW_DB_USER: grafana_ro
+      RAW_DB_PASSWORD: ${RAW_DB_GRAFANA_RO_PASSWORD:?in .env setzen}
       RESULTS_DB_NAME: ${RESULTS_DB_NAME}
       RESULTS_DB_USER: ${RESULTS_DB_USER}
       RESULTS_DB_PASSWORD: ${RESULTS_DB_PASSWORD}
@@ -117,13 +122,44 @@ services:
       - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
 
+  # Pipeline
+
+  migrate:
+    <<: *pipeline
+    # Läuft einmal und beendet sich; die übrigen Pipeline-Services warten auf den Erfolg.
+    restart: "no"
+    command: ["python", "-m", "pipeline.migrate", "raw"]
+    environment:
+      MIGRATIONS_DIR: /app/db
+      RAW_DB_HOST: db-raw
+      RAW_DB_PORT: 5432
+      RAW_DB_NAME: ${RAW_DB_NAME:?in .env setzen}
+      RAW_DB_USER: ${RAW_DB_USER:?in .env setzen}
+      RAW_DB_PASSWORD: ${RAW_DB_PASSWORD:?in .env setzen}
+      RAW_DB_MIGRATOR_PASSWORD: ${RAW_DB_MIGRATOR_PASSWORD:?in .env setzen}
+      RAW_DB_INGESTOR_PASSWORD: ${RAW_DB_INGESTOR_PASSWORD:?in .env setzen}
+      RAW_DB_EVALUATOR_PASSWORD: ${RAW_DB_EVALUATOR_PASSWORD:?in .env setzen}
+      RAW_DB_GRAFANA_RO_PASSWORD: ${RAW_DB_GRAFANA_RO_PASSWORD:?in .env setzen}
+    depends_on:
+      db-raw:
+        condition: service_healthy
+
   ingestor:
     <<: *pipeline
     command: ["python", "-m", "pipeline.ingest_mqtt"]
+    environment:
+      <<: *pipeline-env
+      RAW_DB_USER: ingestor
+      RAW_DB_PASSWORD: ${RAW_DB_INGESTOR_PASSWORD:?in .env setzen}
 
   sd-importer:
     <<: *pipeline
     command: ["python", "-m", "pipeline.sd_import", "watch", "/data/sd_inbox"]
+    environment:
+      <<: *pipeline-env
+      # Der SD-Importer schreibt wie der Ingestor Rohdaten und nutzt dessen Rolle.
+      RAW_DB_USER: ingestor
+      RAW_DB_PASSWORD: ${RAW_DB_INGESTOR_PASSWORD:?in .env setzen}
     volumes:
       - ./data/sd_inbox:/data/sd_inbox
       - ./data/archive:/data/archive
@@ -131,6 +167,10 @@ services:
   evaluator:
     <<: *pipeline
     command: ["python", "-m", "pipeline.evaluation"]
+    environment:
+      <<: *pipeline-env
+      RAW_DB_USER: evaluator
+      RAW_DB_PASSWORD: ${RAW_DB_EVALUATOR_PASSWORD:?in .env setzen}
     volumes:
       - ./data/exports:/data/exports
 

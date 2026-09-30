@@ -10,6 +10,7 @@ Stand: 2026-09-29, Basis: Schema `v2`
 |---|---|---|---|---|
 | 1 | Neuer Typ `tag` (Details unten) | Tags pro Messreihe, Tabelle `run_tags` ([ADR 0002](adr/0002-rohdaten-db-spalten.md#run_tags)) | nein, neuer Typ | offen |
 | 2 | Neues Topic für `tag` in `topics.py`, Vorschlag `thesis/laptop/tag` | Namensregel: Laptop-Nachrichten an die Pipeline tragen den Absender im Namen | nein | Topic-Name noch bestätigen |
+| 3 | Neues Pflichtfeld `variety` in `session` (Details unten) | Art der Session, Spalte `sessions.variety` ([ADR 0002](adr/0002-rohdaten-db-spalten.md#sessions)) | ja, neues Pflichtfeld | offen |
 
 ## Zu entscheiden
 
@@ -48,6 +49,14 @@ Die Pipeline prüft **nicht**, ob die Messreihe existiert (kein Fremdschlüssel)
 | Name | Template | QoS | Retained | Sender | Empfänger | Payload |
 |---|---|---|---|---|---|---|
 | `tag` | `thesis/laptop/tag` (Vorschlag) | 1 | nein | laptop | pipeline | `tag` |
+
+### 3. Feld `variety` in `session`
+
+| Feld | Typ | Pflicht | Bedeutung |
+|---|---|---|---|
+| `variety` | `enum: normal, calibration, functional, flowrate` | ja | Art der Session |
+
+Neues Pflichtfeld ist eine brechende Änderung: Falls es noch keine produktiven `session`-Nachrichten mit `v2` gibt, `v2` direkt ändern, sonst `v3`. Die Werte müssen exakt mit dem `CHECK` in `sessions.variety` übereinstimmen.
 
 ## Umsetzung im Schema-Repo
 

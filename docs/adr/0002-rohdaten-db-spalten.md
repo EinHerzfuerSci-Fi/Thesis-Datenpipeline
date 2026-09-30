@@ -67,11 +67,16 @@ Alle Tabellen für Pico-Datensätze (`measurements`, `tcs_captures`, `telemetry`
 |---|---|
 | `measurements` | `(device_id, run_id, seq, source, ts_device)` |
 | `tcs_captures` | `(device_id, run_id, seq, capture_idx, source, ts_device)` |
-| `telemetry`, `alerts`, `errors`, `logs`, `command_acks` | `(device_id, boot_id, seq, source, ts_device)` |
+| `telemetry` | `(device_id, boot_id, seq, source, ts_device)` |
+| `alerts`, `errors`, `logs`, `command_acks` | `(device_id, boot_id, seq, source)`, **ohne** `ts_device` |
+
+Bei Hypertables verlangt TimescaleDB die Zeitspalte im Schlüssel; der feste Anker pro Boot (siehe [Zeit](#zeit)) sorgt dafür, dass Duplikate trotzdem erkannt werden. `alerts`, `errors`, `logs` und `command_acks` sind normale Tabellen: Ihr Schlüssel kommt ohne `ts_device` aus, Duplikate werden allein über `seq` erkannt, und `ON CONFLICT (device_id, boot_id, seq, source)` funktioniert direkt. Verworfen: dasselbe Muster mit `ts_device` für alle Pico-Tabellen (einheitlich, aber unnötig abhängig von der Zeitschätzung).
 
 Das entspricht dem Schlüssel aus dem Schema (`(dev, run, seq)` für `data`, `(dev, boot, k, seq)` sonst). `k` ergibt sich aus der Tabelle, `source` kommt dazu, weil MQTT- und SD-Kopie nebeneinander liegen.
 
 **Fremdschlüssel:** `(device_id, boot_id)` → `boots`, `(device_id, run_id)` → `runs` (greift nur, wenn `run_id` gesetzt ist).
+
+**Zeitqualität:** `CHECK ((ts_quality = 'synced') = (ts_device_reported IS NOT NULL))`: `synced` heißt genau, dass der Pico `ts` gemeldet hat. Gilt in jeder Tabelle mit beiden Spalten: `boots` (`002`), `measurements`, `tcs_captures`, `telemetry` (`003`) sowie `alerts`, `errors`, `logs`, `command_acks` (`004`). Nicht in `raw_messages` (hat die Spalten nicht) und nicht in `runs` (keine gemeldete Originalzeit).
 
 ## Zeit
 
@@ -79,7 +84,15 @@ Das Schema liefert `ts` der Pico-Datensätze in **ganzen Unix-Sekunden** (null, 
 
 **Beim Ingest:**
 - `ts_device_reported` = `ts`
-- `ts_device` = `ts`, sekundengenau; bei `ts` = null eine Schätzung aus `ts_received` bzw. dem Import-Zeitpunkt, zurückgerechnet über `up`
+- `ts_device` = `ts`, sekundengenau; bei `ts` = null `ts_device = boots.ts_anchor + up`
+- **Fester Anker pro Boot:** Beim ersten Kontakt mit einem Boot (egal welcher Datensatz, auch als Platzhalter) setzt der Ingestor `boots.ts_anchor = ts_received − up` bzw. beim SD-Import `Import-Zeitpunkt − up`, also die geschätzte Wall-Clock-Zeit bei `up = 0`. Der Anker wird danach nie mehr geändert.
+- Warum: Die Hypertables erzwingen Eindeutigkeit nur mit der Zeitspalte im Schlüssel (`… seq, source, ts_device`). Eine Schätzung pro Empfang würde für ein QoS-Duplikat oder eine zweite SD-Kopie ein anderes `ts_device` liefern, das Duplikat würde nicht erkannt. Mit dem Anker hängt die Schätzung nur von `up` ab und ist für denselben Datensatz immer gleich.
+
+| Variante | Tradeoff |
+|---|---|
+| **Fester Anker pro Boot** ✅ | Duplikate unsynchronisierter Datensätze werden von der DB erkannt. Eine Spalte mehr in `boots`; wird ein Boot zuerst per SD gesehen, ist der Anker so grob wie der Import-Zeitpunkt. |
+| Duplikatprüfung auf `(device_id, run_id, seq, source)` im Ingestor | Schätzung bleibt unverändert; Eindeutigkeit nicht mehr von der DB garantiert, bei zwei Schreibern (Ingestor, SD-Importer) können Duplikate durchrutschen. |
+| Schätzung pro Empfang beibehalten | Kein Aufwand; unsynchronisierte Duplikate landen doppelt und verfälschen die Verlustprüfung. |
 - `uptime_ms` = `round(up · 1000)`, verlustfrei
 
 **Im Korrekturmodell (Auswertung):**
@@ -300,6 +313,8 @@ Konfiguration eines Boots aus `info`. Kommt einmal pro Boot, retained, und nach 
 |---|---|---|
 | `device_id`, `boot_id` | PK | `dev`, `boot` |
 | `is_placeholder` | `boolean` | `true`, solange `info` fehlt |
+| `created_at` | `timestamptz NOT NULL DEFAULT now()` | Anlegezeit der Zeile in der Pipeline; Alter offener Platzhalter |
+| `ts_anchor` | `timestamptz NOT NULL` | geschätzte Wall-Clock-Zeit bei `up = 0`, beim ersten Kontakt gesetzt und nie geändert; Grundlage für `ts_device` unsynchronisierter Datensätze (siehe [Zeit](#zeit)) |
 | `fw` | `text`, nullable | `fw` |
 | `device_name` | `text`, nullable | `sys.device_name` |
 | `reset_cause` | `text`, nullable | `sys.reset_cause` |
@@ -321,7 +336,7 @@ Konfiguration eines Boots aus `info`. Kommt einmal pro Boot, retained, und nach 
 | `sd_total_b`, `sd_free_b` | `bigint`, nullable | `sd.*`, `NULL` ohne SD-Karte |
 | `ts_device`, `ts_device_reported`, `ts_quality`, `uptime_ms`, `ts_received`, `source` | wie Kopfspalten, nullable | Zeitpunkt der `info`-Nachricht |
 
-Zusätzlich `CHECK (sd_free_b <= sd_total_b)`.
+Zusätzlich `CHECK (sd_free_b <= sd_total_b)` und `CHECK ((ts_quality = 'synced') = (ts_device_reported IS NOT NULL))`: `synced` heißt genau, dass der Pico `ts` gemeldet hat.
 
 Die `info`-Spalten sind nullable, weil der Ingestor einen **Platzhalter** anlegt, wenn Daten vor `info` ankommen (analog zu `runs`).
 
@@ -342,6 +357,7 @@ Aus `k = run` mit `ev = start` bzw. `ev = end`. Die Zeile entsteht beim Start (o
 | `boot_id` | `integer`, FK `(device_id, boot_id)` → `boots` | `boot` |
 | `session_id` | `uuid`, nullable, FK `sessions` | Start: `session` |
 | `is_placeholder` | `boolean` | Start noch nicht empfangen |
+| `created_at` | `timestamptz NOT NULL DEFAULT now()` | Anlegezeit der Zeile in der Pipeline; Alter offener Platzhalter |
 | `planned_duration_s` | `integer`, nullable | Start: `dur`, `NULL` = unbegrenzt |
 | `start_cmd_id` | `uuid`, nullable | Start: `cmd_id`, `NULL` = am Gerät gestartet |
 | `stop_cmd_id` | `uuid`, nullable | Ende: `cmd_id`, `NULL` = nicht per Befehl beendet |
@@ -420,10 +436,13 @@ Aus `k = session` (vom Laptop, ohne Pico-Header).
 | `session_id` | `uuid` PK | `id`, von der CLI erzeugt |
 | `is_placeholder` | `boolean` | `true`, solange die `session`-Nachricht fehlt |
 | `title` | `text`, nullable | `title` |
+| `variety` | `text`, nullable, `CHECK (variety in ('normal','calibration','functional','flowrate'))` | `variety` (**noch nicht im Schema**): Art der Session |
 | `created_at` | `timestamptz`, nullable | `ts`, Zeit auf dem Laptop |
 | `ts_received` | `timestamptz` | Eintreffen der `session`-Nachricht bzw. Anlegen des Platzhalters |
 
-`CHECK (is_placeholder or (title is not null and created_at is not null))`: echte Sessions brauchen Titel und Zeitpunkt.
+`CHECK (is_placeholder or (title is not null and variety is not null and created_at is not null))`: echte Sessions brauchen Titel, Art und Zeitpunkt.
+
+`variety` ist eine Werteliste als `text` + `CHECK` wie alle anderen (ADR 0001, B4), kein PostgreSQL-`ENUM`. Einen Standardwert gibt es nicht: Die CLI muss die Art angeben; Platzhalter kennen sie noch nicht.
 
 **Nicht übernommen:** `desc`, `setup` und `by` aus dem Schema. Beschreibung und Aufbau werden nicht gebraucht; welche Picos zu einer Session gehören, ergibt sich aus `runs.session_id`, eine Urheber-Spalte ist daher überflüssig. Die Felder bleiben vorerst im Schema `v2` und stehen im Original in `raw_messages`.
 
@@ -473,9 +492,11 @@ Aus `k = annotation` (vom Laptop, ohne Pico-Header).
 | `ts` | `timestamptz` | `ts`, Zeitpunkt, auf den sich die Notiz bezieht |
 | `text` | `text` | `text` |
 | `device_id` | `text`, nullable, FK `devices` | `dev` |
-| `run_id` | `integer`, nullable, FK `(device_id, run_id)` → `runs` | `run`, `CHECK (run_id is null or device_id is not null)` |
+| `run_id` | `integer`, nullable, **kein FK** auf `runs` | `run`, `CHECK (run_id is null or device_id is not null)` |
 | `session_id` | `uuid`, nullable, FK `sessions` | `session` |
 | `ts_received` | `timestamptz` | |
+
+**Kein Fremdschlüssel auf `runs`:** Eine Notiz zu einer Messreihe kann vor deren Start-Datensatz ankommen, und ein Platzhalter ist unmöglich, weil die Nachricht den Boot nicht kennt (wie bei `run_tags`). Verwaiste Notizen zeigt dasselbe Grafana-Panel wie verwaiste Tags. Die FKs auf `devices` und `sessions` bleiben (für beide gibt es Platzhalter bzw. automatisches Anlegen). Verworfen: FK behalten (zu früh gesendete Notiz ginge verloren).
 
 **Nur Zeitpunkt und Text.** Verworfen: Zeitbereich (`ts_end`) und Tags. Grafana könnte beides darstellen, das ist aber vorerst nicht nötig.
 
@@ -521,14 +542,39 @@ Kopie der Korrekturparameter aus der Ergebnis-DB, ein Abschnitt pro Zeitraum zwi
 | Spalte | Typ | Inhalt |
 |---|---|---|
 | `device_id`, `boot_id` | FK `boots` | |
-| `up_from_ms`, `up_to_ms` | `bigint` | gültiger `uptime`-Bereich |
+| `up_from_ms`, `up_to_ms` | `bigint`; `up_to_ms` nullable, `CHECK (up_to_ms > up_from_ms)` | gültiger `uptime`-Bereich; `up_to_ms = NULL` = offener letzter Abschnitt bis zum Boot-Ende |
 | `offset_ms` | `double precision` | C in `Wall-Clock = up + C` |
 | `drift_ppm` | `double precision`, nullable | falls das Modell Drift schätzt |
 | `uncertainty_ms` | `double precision` | Breite des Intervalls für C |
-| `analysis_version` | `text` | |
+| `correction_version` | `integer NOT NULL`, `CHECK (> 0)` | Version des Korrekturverfahrens, aufsteigend; bestimmt, welche Korrektur gilt |
+| `analysis_version` | `text` | Version der Auswertung inkl. Git-Commit, zur Nachvollziehbarkeit |
 | `computed_at` | `timestamptz` | |
 
-PK `(device_id, boot_id, up_from_ms, analysis_version)`.
+PK `(device_id, boot_id, correction_version, up_from_ms)`. Eine `correction_version` beschreibt die vollständige Aufteilung eines Boots in Abschnitte.
+
+**Welche Korrektur gilt:** pro Boot die **höchste** `correction_version` (View `clock_corrections_current`). Dafür gibt es die eigene, ganzzahlige Spalte: `analysis_version` ist Text, und Versionsnummern sortieren alphabetisch falsch (`'0.10.0' < '0.9.0'`). Verworfen: die zuletzt berechnete Korrektur (`computed_at`), weil eine erneut berechnete alte Version sonst wieder gewinnen würde. Die Ergebnis-DB muss dieselbe `correction_version` führen.
+
+## Views (`005`)
+
+| View | Inhalt |
+|---|---|
+| `devices_current` | pro Pico: Stammdaten, letzter echter Boot (`device_name`, `fw`), `last_seen` (neuester Empfang in `raw_messages`), `status` (letzter Eintrag in `device_status`, auch retained, weil der retained Wert den aktuellen Zustand zeigt) und `status_since` (letzter echter Wechsel, ohne retained) |
+| `run_tags_current` | pro `(device_id, run_id, key)` der Eintrag mit dem neuesten `ts`, gelöschte Tags ausgeblendet |
+| `alerts_current` | pro `(device_id, alert_id)` der letzte Zustand |
+| `clock_corrections_current` | pro Boot die Abschnitte der höchsten `correction_version` |
+| `measurements_corrected`, `tcs_captures_corrected`, `errors_corrected`, `logs_corrected` | alle Spalten der Tabelle plus `ts_corrected` und `correction_version`; `ts_corrected = Wall-Clock bei (uptime_ms + offset_ms + drift_ppm · 10⁻⁶ · (uptime_ms − up_from_ms))`, leer ohne Korrektur |
+| `open_placeholders` | offene Platzhalter in `boots`, `runs`, `sessions` (`kind = placeholder`) und verwaiste `run_tags`/`annotations` ohne Messreihe (`kind = orphan`), mit `since`; die Frist setzt Grafana |
+
+Entscheidungen: `last_seen` aus `raw_messages` (verworfen: `telemetry`, nur alle ~60 s); korrigierte Zeit für `measurements`, `tcs_captures`, `errors`, `logs` (verworfen: `telemetry` und die übrigen Ereignistabellen); `alerts_current` aufgenommen. Die Views laufen mit den Rechten von `migrator`; die Default Privileges aus `001` geben sie für die lesenden Rollen frei.
+
+## Indizes der Ereignistabellen (`004`)
+
+| Tabelle | Index | Wofür |
+|---|---|---|
+| `logs`, `errors` | `(device_id, ts_device DESC)` | Verlauf pro Pico |
+| `alerts` | `(device_id, alert_id, ts_device DESC)` | aktueller Zustand jedes Alarms, Grafana-Alarmregeln |
+| `device_status` | `(device_id, ts_received DESC)` | aktueller Online-Status |
+| `command_acks` | kein eigener: `UNIQUE (cmd_id, device_id, source)` beginnt mit `cmd_id` und deckt die Abfrage ab | alle Acks zu einem Befehl |
 
 ## Schemaänderungen v1 → v2
 

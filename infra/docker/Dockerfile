@@ -42,6 +42,8 @@ FROM python:${PYTHON_VERSION}-slim
 RUN useradd --system --user-group --uid 10001 --no-create-home pipeline
 
 COPY --from=builder /app/.venv /app/.venv
+# SQL-Migrationen für pipeline.migrate (MIGRATIONS_DIR=/app/db)
+COPY db/ /app/db/
 
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1
