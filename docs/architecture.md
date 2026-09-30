@@ -1,6 +1,6 @@
 # Architektur der Datenpipeline
 
-Stand: 2026-09-29
+Stand: 2026-09-30
 
 ## 1. Ziel und Umfang
 
@@ -36,14 +36,16 @@ flowchart LR
     SD --> SI[SD-Importer]
     SI --> ARCH[(Datei-Archiv)]
 
-    MI & SI --> RAW[(Rohdaten-DB<br/>PostgreSQL + TimescaleDB)]
+    MI & SI -- Originale --> RAW[(Rohdaten-DB<br/>PostgreSQL + TimescaleDB)]
+    RAW -- raw_messages --> PROC[Verarbeitung<br/>processor]
+    PROC -- Daten- und Metatabellen --> RAW
     RAW -- Messreihe beendet / SD importiert --> EV[Auswertung]
     EV --> RES[(Ergebnis-DB<br/>PostgreSQL)]
     EV -. Zeitkorrektur-Kopie .-> RAW
     EV --> PQ[(Parquet-Archiv)]
 
     RAW & RES --> G[Grafana]
-    MI & SI & EV -- Metriken --> PR[Prometheus] --> G
+    MI & SI & PROC & EV -- Metriken --> PR[Prometheus] --> G
 ```
 
 ### Grundprinzipien
@@ -53,6 +55,7 @@ flowchart LR
 3. **Rohdaten sind unveränderlich.** MQTT- und SD-Daten werden nebeneinander gespeichert, nicht zusammengeführt. Die Quelle wird mitgespeichert. Die Datenbank erzwingt das über Rollenrechte.
 4. **Die Auswertung ist eine Einbahnstraße.** Sie liest nur Rohdaten, schreibt nur Ergebnisse und ist versioniert. Einzige Ausnahme: eine Kopie der Zeitkorrektur-Parameter in `clock_corrections` (§4.2).
 5. **Der Pico entscheidet selbst.** Die Dauer einer Messreihe überwacht er lokal. Netzwerk und Laptop sind für den Ablauf nicht notwendig.
+6. **Erst sichern, dann verarbeiten.** Die Ingest-Dienste speichern nur das Original. Parsen und Fachlogik laufen getrennt davon in der Verarbeitung, dem einzigen Schreiber der Daten- und Metatabellen (ELT, [ADR 0003](adr/0003-ingest-elt.md)).
 
 ## 3. Datenmodell der Nachrichten
 
@@ -152,14 +155,14 @@ Die interne RTC des Picos verliert beim Stromausfall die Zeit, und der Quarz dri
 | `ts_device_reported` | vom Pico gemeldeter Originalwert |
 | `ts_quality` | `synced` oder `estimated` |
 
-Beim Ingest ist `ts_device` = `ts`, also sekundengenau. Fehlt `ts`, wird geschätzt: `ts_device = boots.ts_anchor + up`. Den Anker setzt der Ingestor beim ersten Kontakt mit einem Boot (`ts_received − up`, beim SD-Import `Import-Zeitpunkt − up`) und ändert ihn nie; so ist die Schätzung für denselben Datensatz immer gleich, und Duplikate werden trotz `ts_device` im Schlüssel erkannt. Für reine SD-Messreihen ist diese Schätzung grob, bis das Korrekturmodell greift.
+Bei der Verarbeitung ist `ts_device` = `ts`, also sekundengenau. Fehlt `ts`, wird geschätzt: `ts_device = boots.ts_anchor + up`. Den Anker setzt die Verarbeitung bei der ersten verarbeiteten Nachricht eines Boots (`raw_messages.ts_received − up`; bei SD-Zeilen ist `ts_received` der Import-Zeitpunkt) und ändert ihn nie; so ist die Schätzung für denselben Datensatz immer gleich, und Duplikate werden trotz `ts_device` im Schlüssel erkannt. Für reine SD-Messreihen ist diese Schätzung grob, bis das Korrekturmodell greift.
 
 **Zeitkorrektur.** Die ms-genaue und driftkorrigierte Zeit entsteht erst in der Auswertung, auch für Daten, die nur auf der SD-Karte liegen:
 
 - Zwischen zwei Synchronisationen gilt `Wall-Clock = up + C` mit festem Versatz C. Jeder Datensatz mit `ts` grenzt C ein: `ts − up ≤ C < ts + 1 − up`. Nach wenigen Sekunden ist C auf wenige ms bestimmt.
 - Die Abschnittsgrenzen liefert `tele.ntp.last_up` exakt, den Drift zwischen zwei Synchronisationen `tele.ntp.last_corr`.
 - Die Auswertung speichert C (und ggf. Drift) pro Abschnitt versioniert in der Ergebnis-DB. Verschiedene Korrekturmethoden lassen sich so vergleichen.
-- Sie kopiert die Parameter zusätzlich in die Tabelle `clock_corrections` der Rohdaten-DB. Das ist die einzige Stelle, an der die Auswertung in die Rohdaten-DB schreibt.
+- Sie kopiert die Parameter zusätzlich in die Tabelle `clock_corrections` der Rohdaten-DB. Das ist die einzige Stelle, an der die Auswertung in die Rohdaten-DB schreibt. Die Kopie ist ein periodischer Abgleich: Fehlende Korrekturen werden nachkopiert, Boots, die es noch nicht gibt, beim nächsten Lauf. So füllt sich die Tabelle auch nach einem Neuaufbau wieder ([ADR 0003, F3](adr/0003-ingest-elt.md#f3-clock_corrections-abgleich-durch-evaluator)).
 - Eine View in der Rohdaten-DB wendet die neueste Korrektur an (`up + C`), damit Grafana korrigierte, ms-genaue Zeit anzeigen kann. Ohne Korrektur zeigt Grafana sekundengenaue Zeit.
 - Die Rohdaten selbst werden nie geändert.
 
@@ -173,38 +176,42 @@ Die Laptop-CLI (`src/pipeline/control/`) sendet `start`- und `stop`-Befehle übe
 - **Stopp** (`act: stop`): nennt `run`. Passt sie nicht zur laufenden Messreihe, lehnt der Pico ab (`ack` mit `res: rejected`).
 - Jeder Befehl trägt eine eindeutige `id` (UUID). Jeder Pico, der ihn erhält, antwortet mit einem `ack` (`cmd_id`, `res`); bei `thesis/all/cmd` also ein Ack pro Pico. Der `run`-Datensatz nennt die `cmd_id`, die ihn ausgelöst hat.
 - **Befehle werden nie retained gesendet**, sonst würde ein alter Stopp nach einem Reconnect die nächste Messreihe beenden.
-- Der Ingestor schreibt alle Befehle und Acks mit. So ist nachvollziehbar, wer wann gestoppt hat.
-- **Sessions, Annotationen und Tags** legt die CLI ebenfalls über MQTT an (Typen `session`, `annotation` und `tag`). Der Ingestor schreibt sie in die Rohdaten-DB. Die CLI braucht dadurch keinen DB-Zugang, und es bleibt bei einem Schreibweg.
+- Die Pipeline schreibt alle Befehle und Acks mit. So ist nachvollziehbar, wer wann gestoppt hat.
+- **Sessions, Annotationen und Tags** legt die CLI ebenfalls über MQTT an (Typen `session`, `annotation` und `tag`). Der MQTT-Ingestor landet sie an, die Verarbeitung schreibt sie in die Tabellen. Die CLI braucht dadurch keinen DB-Zugang, und es bleibt bei einem Schreibweg.
 
 Später kann ein Control-Service mit REST-API und Web-Oberfläche dazukommen. Das Befehlsformat bleibt dabei gleich.
 
 ### 4.4 Ingest
 
+Der Ingest folgt ELT ([ADR 0003](adr/0003-ingest-elt.md)): Die Ingest-Dienste sichern nur das Original und parsen nichts. Parsen, Mapping und Fachlogik laufen getrennt davon in der Verarbeitung (`processor`), dem einzigen Schreiber der Daten- und Metatabellen. Ein Fehler in der Fachlogik verhindert so nie das Speichern der Originale, und nach einer Korrektur lassen sich alle Nachrichten neu verarbeiten.
+
 **MQTT-Ingestor** (`src/pipeline/ingest_mqtt/`)
 
-- Abonniert `thesis/+/#`, dadurch funktionieren neue Picos ohne Konfiguration; das Abo umfasst auch `thesis/all/cmd` und `thesis/laptop/#`. Das Ziel eines Befehls ergibt sich aus dem Topic (`thesis/all/cmd` → alle). Unbekannte Picos legt er beim ersten Kontakt in `devices` an, unbekannte Boots als Platzhalter in `boots`, bis `info` eintrifft.
-- Schreibt gepuffert, etwa einmal pro Sekunde als Batch.
-- Trifft eine unbekannte `run_id` ein (z. B. weil der Beginn der Messreihe verloren ging), legt er eine Platzhalter-Messreihe an. Ein späterer Beginn, etwa von der SD-Karte, ergänzt sie. Genauso bei einer unbekannten `session_id`: Platzhalter in `sessions`, bis die `session`-Nachricht eintrifft. Platzhalter, die nach einer Frist noch offen sind, zeigt Grafana an.
-- Schreibt einen `data`-Datensatz in `measurements` und seine TCS3448-Messungen in `tcs_captures`, in derselben Transaktion.
-- Setzt eine Messreihe auf `aborted`, wenn nach geplanter Dauer plus Kulanzzeit weder das Ende der Messreihe noch neue Daten gekommen sind.
+- Abonniert `thesis/+/#`, dadurch funktionieren neue Picos ohne Konfiguration; das Abo umfasst auch `thesis/all/cmd` und `thesis/laptop/#`.
+- Schreibt jede empfangene Nachricht unverändert in `raw_messages`, mit `topic`, `source = mqtt`, `ts_received`, `mqtt_dup`, `mqtt_retained` und ggf. `decode_note`.
+- Nebenläufigkeit, Bündelung und Bestätigung beim Broker sind noch offen (ADR 0003).
 
 **SD-Importer** (`src/pipeline/sd_import/`)
 
 - Aufruf per CLI oder über einen überwachten Ordner (`data/sd_inbox/`).
-- Berechnet einen Hash der Datei. Dieselbe Datei wird nicht zweimal importiert. Jede Datei bekommt eine Zeile in `imports`.
+- Berechnet einen Hash der Datei. Dieselbe Datei wird nicht zweimal importiert.
 - Legt die Originaldatei im Archiv ab (`data/archive/`).
-- Prüft die Vollständigkeit über das Ende der Messreihe (`n_data`).
-- Toleriert eine abgeschnittene letzte Zeile (Stromausfall): Sie wird verworfen, protokolliert und der Import als „unvollständig“ markiert.
-- Fehlerhafte Zeilen brechen den Import nicht ab. Sie stehen in `raw_messages` mit Fehlervermerk.
-- **Duplikate:** Eine SD-Zeile gilt als Duplikat, wenn ihr Datensatz bereits mit `source = sd` gespeichert ist, also schon aus einer anderen Datei importiert wurde (z. B. eine zweite, längere Kopie derselben Messreihe). Sie wird in `imports.lines_duplicate` gezählt und nicht erneut in die Datentabelle geschrieben. Ein Datensatz, der bereits per MQTT vorliegt, ist **kein** Duplikat: MQTT- und SD-Kopie werden bewusst nebeneinander gespeichert.
-- Setzt nach dem Import `sd_imported_at` der Messreihe.
+- Schreibt die `imports`-Zeile (Status `landed`) und alle Zeilen der Datei in `raw_messages` (`source = sd`, `import_id`, `line_no`) in **einer** Transaktion. Ein Absturz hinterlässt nichts, ein neuer Versuch klappt. Nur eine Datei, die sich gar nicht lesen lässt, bekommt `failed`.
+- Ungültige Bytes (z. B. Nullbytes am Ende nach einem Stromausfall) werden ersetzt bzw. entfernt und in `decode_note` vermerkt.
 
-**Gemeinsamer Kern** (`src/pipeline/common/`)
+**Verarbeitung** (`processor`, `src/pipeline/processing/`)
 
-- Ein Parser und Validator für beide Wege.
-- Jede empfangene Nachricht bzw. SD-Zeile wird zuerst unverändert in `raw_messages` geschrieben, mit `source`, `ts_received`, ggf. `import_id` und ggf. `parse_error`.
-- Jeder geparste Datensatz bekommt `source` (`mqtt` oder `sd`) und `ts_received`.
-- Unique-Keys pro Tabelle machen jeden Import idempotent:
+- Holt Nachrichten aus `raw_messages`, die noch keine Zeile in `raw_processing` haben, und schreibt für jede die Datentabellen und ihre Stand-Zeile in derselben Transaktion: `result`, ggf. `error_stage`/`error_code`/`error`, den Schlüssel des Datensatzes und bei Duplikaten `duplicate_of`.
+- Ein Parser und Validator (`datenspec`) für beide Wege; `source` und `ts_received` kommen aus `raw_messages`.
+- Legt unbekannte Picos beim ersten Kontakt in `devices` an, unbekannte Boots als Platzhalter in `boots`, bis `info` eintrifft. Das Ziel eines Befehls ergibt sich aus dem Topic (`thesis/all/cmd` → alle).
+- Trifft eine unbekannte `run_id` ein (z. B. weil der Beginn der Messreihe verloren ging), legt sie eine Platzhalter-Messreihe an. Ein späterer Beginn, etwa von der SD-Karte, ergänzt sie. Genauso bei einer unbekannten `session_id`: Platzhalter in `sessions`, bis die `session`-Nachricht eintrifft. Platzhalter, die nach einer Frist noch offen sind, zeigt Grafana an.
+- Schreibt einen `data`-Datensatz in `measurements` und seine TCS3448-Messungen in `tcs_captures`, in derselben Transaktion.
+- Speichert nur, was aus Nachrichten folgt: `runs.state` ist `running` oder `finished`. Ob eine Messreihe ohne empfangenes Ende in Wahrheit beendet ist, berechnet die View `runs_current` (§5); einen Timeout-Job gibt es nicht.
+- Setzt Pipeline-Zeitstempel (`first_seen`, `created_at`, `run_events.ts`) auf `ts_received` der auslösenden Nachricht, damit ein Neuaufbau dieselben Tabellen ergibt. Handgepflegte Daten liegen in eigenen Tabellen (`device_notes`, `run_notes`), die ein Neuaufbau nicht anfasst; Tabellen von `processor` werden nie von Hand geändert ([ADR 0003, F](adr/0003-ingest-elt.md#f-neuaufbau)).
+- Schließt SD-Importe ab: Hat jede Zeile eines `landed`-Imports eine Stand-Zeile, setzt sie den Endstatus (`complete`, wenn der Ende-Datensatz vorhanden und die letzte Zeile nicht abgeschnitten ist, sonst `incomplete`), `sd_imported_at` der Messreihe und das Ereignis `sd_import` in `run_events`.
+- Fehlerhafte Nachrichten halten die Verarbeitung nicht an: Deterministische Fehler bekommen `result = error`. Vorübergehende Fehler (z. B. DB-Verbindung weg) erzeugen keine Stand-Zeile, die Nachricht wird wiederholt.
+- **Duplikate:** Gleicher Schlüssel aus derselben `source` ergibt `duplicate` (gleicher Inhalt) bzw. `conflict` (anderer Inhalt); der Datensatz wird nicht erneut geschrieben. Ein Datensatz, der bereits per MQTT vorliegt, ist in der SD-Kopie **kein** Duplikat: MQTT- und SD-Kopie werden bewusst nebeneinander gespeichert. Die zweite Quelle von `run` und `info` bekommt `superseded`.
+- Unique-Keys pro Tabelle machen die Verarbeitung idempotent:
   - `measurements`: `(device_id, run_id, seq, source, ts_device)`
   - `tcs_captures`: `(device_id, run_id, seq, capture_idx, source, ts_device)`
   - `telemetry`: `(device_id, boot_id, seq, source, ts_device)`
@@ -212,6 +219,7 @@ Später kann ein Control-Service mit REST-API und Web-Oberfläche dazukommen. Da
   - In Hypertables muss `ts_device` im Schlüssel stehen; der feste Anker pro Boot macht die geschätzte Zeit für denselben Datensatz reproduzierbar.
   - `boots`: `(device_id, boot_id)`
   - `commands`: `cmd_id`; `command_acks` zusätzlich `UNIQUE (cmd_id, device_id, source)`
+- Ihr Verzug (älteste unverarbeitete Nachricht, View `processing_backlog`) wird überwacht.
 
 ### 4.5 Auswertung
 
@@ -219,7 +227,7 @@ Der Auswertungs-Service (`src/pipeline/evaluation/`) fragt periodisch nach Messr
 
 **Ablauf:**
 
-1. Bei `state` = `finished` bzw. `aborted`: erste Auswertung, nur mit den MQTT-Daten. Die Ergebnisse sind sofort in Grafana sichtbar.
+1. Bei `effective_state` = `finished` bzw. `aborted` (View `runs_current`, §5): erste Auswertung, nur mit den MQTT-Daten. Die Ergebnisse sind sofort in Grafana sichtbar. Wann bei `overdue` ausgewertet wird, ist offen.
 2. Sobald `sd_imported_at` gesetzt ist: zweite Auswertung, inklusive Abgleich MQTT ↔ SD.
 
 **Inhalte der ersten Auswertungen:**
@@ -242,17 +250,27 @@ Der Auswertungs-Service (`src/pipeline/evaluation/`) fragt periodisch nach Messr
 
 Der Zustand einer Messreihe besteht aus zwei unabhängigen Teilen, die getrennt gespeichert werden.
 
-**Ende der Messreihe** (`runs.state`, `runs.end_reason`):
+**Ende der Messreihe:** Gespeichert wird nur, was aus Nachrichten folgt (`runs.state`, `runs.end_reason`). Die View `runs_current` berechnet daraus `effective_state` ([ADR 0003, G](adr/0003-ingest-elt.md#g-ende-einer-messreihe-aborted-und-overdue-berechnet)):
 
 ```mermaid
 stateDiagram-v2
     [*] --> running: Beginn (oder Platzhalter)
     running --> finished: Ende (duration / manual / error)
-    running --> aborted: Timeout ohne Ende
+    running --> overdue: Frist abgelaufen (berechnet)
+    running --> aborted: neuerer Boot / neuere Messreihe (berechnet)
+    overdue --> aborted: Beleg kommt hinzu
+    overdue --> finished: Ende kommt nachträglich
     aborted --> finished: Ende kommt nachträglich (z. B. per SD-Import)
 ```
 
-`state` und `end_reason` passen immer zusammen (`running` ohne Grund, `finished` mit `duration`/`manual`/`error`, `aborted` mit `aborted`); ein `CHECK` in `runs` erzwingt das.
+| `effective_state` | Bedingung |
+|---|---|
+| `finished` | `runs.state = 'finished'` |
+| `aborted` | läuft, und vom selben Pico gibt es einen neueren Boot oder eine neuere Messreihe (sicher beendet) |
+| `overdue` | läuft, kein Beleg, und `created_at` + geplante Dauer + 20 min ist überschritten (wahrscheinlich beendet) |
+| `running` | sonst |
+
+`state` und `end_reason` passen immer zusammen (`running` ohne Grund, `finished` mit `duration`/`manual`/`error`); ein `CHECK` in `runs` erzwingt das. Messreihen ohne geplante Dauer werden nie `overdue`, nur per Beleg `aborted`.
 
 **Verarbeitungsstand:**
 
@@ -261,16 +279,15 @@ stateDiagram-v2
 | SD-Daten importiert? | `runs.sd_imported_at` in der Rohdaten-DB |
 | Ausgewertet, mit welcher Version und welchem Datenstand? | nur in der Ergebnis-DB (`evaluations`) |
 
-Jede Zustandsänderung wird mit Zeitpunkt, altem und neuem Zustand und Auslöser in `run_events` festgehalten.
+Jede gespeicherte Zustandsänderung (Start, Ende) und jeder SD-Import wird mit Zeitpunkt, altem und neuem Zustand und Auslöser in `run_events` festgehalten. Berechnete Zustände (`overdue`, `aborted`) stehen dort nicht.
 
 | `end_reason` | Auslöser |
 |---|---|
 | `duration` | geplante Dauer erreicht |
 | `manual` | Stopp-Befehl vom Laptop (mit `cmd_id`) |
 | `error` | Fehler auf dem Pico (Sensor, SD voll, …) |
-| `aborted` | von der Pipeline gesetzt, kein Ende der Messreihe empfangen |
 
-Eine abgebrochene Messreihe wird trotzdem ausgewertet, ist aber als solche gekennzeichnet. Kommt ihr Ende später doch noch an, wird sie auf `finished` korrigiert und mit dem neuen Datenstand erneut ausgewertet.
+Eine abgebrochene Messreihe wird trotzdem ausgewertet, ist aber als solche gekennzeichnet. Kommt ihr Ende später doch noch an, zeigt die View `finished`, und sie wird mit dem neuen Datenstand erneut ausgewertet.
 
 ## 6. Datenhaltung
 
@@ -278,16 +295,17 @@ Eine abgebrochene Messreihe wird trotzdem ausgewertet, ist aber als solche geken
 |---|---|---|---|
 | **Technik** | PostgreSQL + TimescaleDB | reines PostgreSQL | Parquet-Dateien |
 | **Inhalt** | siehe Tabelle unten | `evaluations`, `run_results`, `source_comparison`, Zeitkorrekturmodelle | Rohdaten und Ergebnisse je Messreihe |
-| **Schreiber** | MQTT-Ingestor, SD-Importer; Auswertung nur `clock_corrections` | Auswertungs-Service | Auswertungs-Service |
+| **Schreiber** | MQTT-Ingestor und SD-Importer (nur `raw_messages`, `imports`), Verarbeitung (alles andere); Auswertung nur `clock_corrections` | Auswertungs-Service | Auswertungs-Service |
 | **Besonderheit** | Unveränderlichkeit über Rollenrechte erzwungen, vorerst keine Kompression | Verweise nur über IDs, `JSONB` für flexible Kennwerte | fester Datenstand für Notebooks und Abgabe |
 
 ### Tabellen der Rohdaten-DB
 
-Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-rohdaten-db.md), die Spalten in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
+Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-rohdaten-db.md), die Spalten in [ADR 0002](adr/0002-rohdaten-db-spalten.md), der Ingest in [ADR 0003](adr/0003-ingest-elt.md).
 
 | Tabelle | Art | Inhalt |
 |---|---|---|
-| `raw_messages` | Hypertable (`ts_received`) | jede empfangene MQTT-Nachricht und SD-Zeile im Original, inkl. Duplikaten, `parse_error`, `import_id` |
+| `raw_messages` | Hypertable (`ts_received`) | jede empfangene MQTT-Nachricht und SD-Zeile im Original, inkl. Duplikaten, `decode_note`, `import_id` |
+| `raw_processing` | Hypertable (`ts_received`) | Verarbeitungsstand pro Nachricht: `result`, Fehler, Schlüssel des Datensatzes, `duplicate_of` ([ADR 0003](adr/0003-ingest-elt.md)) |
 | `measurements` | Hypertable (`ts_device`) | ein Messzyklus (`data`): DHT22, DS18B20 |
 | `tcs_captures` | Hypertable (`ts_device`) | TCS3448, eine Zeile pro Messung mit Beleuchtung, Gain, Rohcounts |
 | `telemetry` | Hypertable (`ts_device`) | Gesundheits-Snapshot (`tele`) inkl. NTP-Status |
@@ -296,14 +314,15 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | `logs` | normal | Log-Meldungen der Picos (`log`) |
 | `commands`, `command_acks` | normal | Befehle und Acks, ein Befehl kann mehrere Acks haben |
 | `devices` | normal | Picos, automatisch angelegt; `last_seen` und Name als View |
+| `device_notes`, `run_notes` | normal | von Hand gepflegt: Hardware-Revision und Notizen zu Picos bzw. Messreihen, ohne FK, übersteht einen Neuaufbau |
 | `device_status` | normal | Verlauf online/offline aus `status` (Last Will); retained Zustellungen markiert |
 | `boots` | normal | Konfiguration pro Boot (`info`): Firmware, Sensoren, LEDs, Messablauf |
-| `runs` | normal | Messreihen: `state`, `end_reason`, `sd_imported_at`, verweist auf `boots` |
+| `runs` | normal | Messreihen: `state` (`running`/`finished`), `end_reason`, `sd_imported_at`, verweist auf `boots`; `aborted`/`overdue` berechnet die View `runs_current` |
 | `run_events` | normal | Statushistorie der Messreihen |
 | `sessions` | normal | gemeinsam gestartete Messreihen mit Titel |
 | `run_tags` | normal | Historie der Key/Value-Tags pro Messreihe (aus `tag`), aktueller Stand per View |
 | `annotations` | normal | zeitgestempelte Notizen, in Grafana als Markierungen |
-| `imports` | normal | importierte SD-Dateien mit Hash, Status, Zeilenzahlen |
+| `imports` | normal | importierte SD-Dateien mit Hash, Status, Zeilenzahl; weitere Zahlen per View |
 | `clock_corrections` | normal | Kopie der Zeitkorrektur-Parameter aus der Ergebnis-DB |
 
 - MQTT- und SD-Daten liegen in denselben Tabellen, unterschieden durch `source`.
@@ -352,6 +371,7 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | Schwellwerte (z. B. Temperatur, Luftfeuchte) | Pico, sendet `alert` | `alerts` |
 | Pico offline | Broker (Last Will) bzw. Pipeline | `device_status` = `offline` (sofort); zusätzlich ausbleibende Daten in `telemetry` („No data“), falls die Verbindung hängt, ohne dass der Broker sie trennt |
 | Datenlücken in einer laufenden Messreihe | Pipeline | Lücken in `measurements.seq` |
+| Messreihe ohne empfangenes Ende | Pipeline | `runs_current.effective_state` = `overdue` bzw. `aborted` |
 
 ## 8. Betrieb
 
@@ -365,11 +385,12 @@ Der gesamte Stack läuft mit Docker Compose:
 | `migrate` | wendet die Migrationen an, läuft einmal vor den Pipeline-Services |
 | `ingestor` | MQTT-Ingestor |
 | `sd-importer` | SD-Importer |
+| `processor` | Verarbeitung |
 | `evaluator` | Auswertungs-Service |
 | `grafana` | Visualisierung |
 | `prometheus` | Metriken der Services |
 
-- Ingestor, Importer und Auswertung nutzen dasselbe Image mit unterschiedlichem Startbefehl.
+- Ingestor, Importer, Verarbeitung und Auswertung nutzen dasselbe Image mit unterschiedlichem Startbefehl.
 - chrony läuft direkt auf dem Host.
 - Grafana-Dashboards und Datasources werden per Provisioning aus dem Repo geladen.
 - Zugangsdaten stehen in `.env` (nicht im Git), eine Vorlage in `.env.example`.
@@ -389,8 +410,9 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 
 | Rolle | Rechte |
 |---|---|
-| `migrator` | eigene Rolle, Owner der Datenbank und aller Objekte, DDL, manuelle Korrekturen |
-| `ingestor` | `INSERT` + `SELECT` auf `raw_messages` und den Datentabellen; `UPDATE` nur, wo er Zeilen nachträglich ergänzt (`boots`, `sessions`, `imports`, spaltenweise `runs`); von Hand gepflegte Spalten wie `runs.notes` sind ausgenommen |
+| `migrator` | eigene Rolle, Owner der Datenbank und aller Objekte, DDL, Neuaufbau, Pflege von `device_notes` und `run_notes`; keine Handänderungen an Tabellen von `processor` |
+| `ingestor` | MQTT-Ingestor und SD-Importer: nur `INSERT` auf `raw_messages` und `imports` |
+| `processor` | Verarbeitung: `INSERT` + `SELECT` auf die Daten- und Metatabellen und `raw_processing`; `UPDATE` nur, wo sie Zeilen nachträglich ergänzt (`boots`, `sessions`, spaltenweise `runs`, `imports.status`) |
 | `evaluator` | `SELECT` überall, Schreibrecht nur auf `clock_corrections` |
 | `grafana_ro` | nur `SELECT` |
 
@@ -400,10 +422,11 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 ├── docs/                    Architektur, ADRs, Diagramme
 ├── schemas/v1/, v2/         Nachrichtenschema (Vertrag Pico ↔ Pipeline), erzeugt im Schema-Repo
 ├── src/pipeline/
-│   ├── common/              Modelle, Parser/Validator, DB-Zugriff, Konfiguration, Metriken
+│   ├── common/              Modelle, DB-Zugriff, Konfiguration, Metriken
 │   ├── migrate/             Migrationsskript (Bootstrap + SQL-Migrationen)
 │   ├── ingest_mqtt/         MQTT-Ingestor
 │   ├── sd_import/           SD-Importer
+│   ├── processing/          Verarbeitung (processor): Parser/Validator, Mapping, Fachlogik
 │   ├── evaluation/analyses/ einzelne, versionierte Auswertungen
 │   └── control/             Laptop-CLI
 ├── db/raw/                  bootstrap.sql + migrations/ der Rohdaten-DB, wird ins Image kopiert
@@ -417,6 +440,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 
 ## 10. Offene Punkte
 
+- Offene Punkte des Ingests: siehe [ADR 0003](adr/0003-ingest-elt.md#offene-punkte)
 - Datenbankschema der Ergebnis-DB ausarbeiten, inkl. Umrechnung der TCS3448-Rohcounts
 - Rollen der Ergebnis-DB festlegen; bis dahin melden sich Dienste und Grafana dort als Superuser an
 - Integrationstest für `pipeline.migrate`

@@ -138,6 +138,7 @@ services:
       RAW_DB_PASSWORD: ${RAW_DB_PASSWORD:?in .env setzen}
       RAW_DB_MIGRATOR_PASSWORD: ${RAW_DB_MIGRATOR_PASSWORD:?in .env setzen}
       RAW_DB_INGESTOR_PASSWORD: ${RAW_DB_INGESTOR_PASSWORD:?in .env setzen}
+      RAW_DB_PROCESSOR_PASSWORD: ${RAW_DB_PROCESSOR_PASSWORD:?in .env setzen}
       RAW_DB_EVALUATOR_PASSWORD: ${RAW_DB_EVALUATOR_PASSWORD:?in .env setzen}
       RAW_DB_GRAFANA_RO_PASSWORD: ${RAW_DB_GRAFANA_RO_PASSWORD:?in .env setzen}
     depends_on:
@@ -163,6 +164,15 @@ services:
     volumes:
       - ./data/sd_inbox:/data/sd_inbox
       - ./data/archive:/data/archive
+
+  processor:
+    <<: *pipeline
+    command: ["python", "-m", "pipeline.processing"]
+    environment:
+      <<: *pipeline-env
+      # Einziger Schreiber der Daten- und Metatabellen (ADR 0003).
+      RAW_DB_USER: processor
+      RAW_DB_PASSWORD: ${RAW_DB_PROCESSOR_PASSWORD:?in .env setzen}
 
   evaluator:
     <<: *pipeline

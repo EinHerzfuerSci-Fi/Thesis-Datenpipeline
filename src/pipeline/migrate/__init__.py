@@ -71,6 +71,7 @@ class RawDbSettings(DbSettings):
     )
 
     ingestor_password: SecretStr
+    processor_password: SecretStr
     evaluator_password: SecretStr
     grafana_ro_password: SecretStr
 
@@ -78,6 +79,7 @@ class RawDbSettings(DbSettings):
         return {
             "migrator": self.migrator_password,
             "ingestor": self.ingestor_password,
+            "processor": self.processor_password,
             "evaluator": self.evaluator_password,
             "grafana_ro": self.grafana_ro_password,
         }

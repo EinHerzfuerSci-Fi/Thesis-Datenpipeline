@@ -1,7 +1,11 @@
--- ingestor (MQTT-Ingestor und SD-Importer) -----------------------------------------
+-- ingestor (MQTT-Ingestor und SD-Importer): landen nur an ----------------------------
+
+GRANT INSERT ON raw_messages, imports TO ingestor;
+
+-- processor (Verarbeitung): einziger Schreiber der Daten- und Metatabellen -----------
 
 GRANT INSERT ON
-    raw_messages,
+    raw_processing,
     measurements,
     tcs_captures,
     telemetry,
@@ -17,9 +21,8 @@ GRANT INSERT ON
     devices,
     boots,
     sessions,
-    runs,
-    imports
-TO ingestor;
+    runs
+TO processor;
 
 GRANT UPDATE (
     is_placeholder,
@@ -52,7 +55,7 @@ GRANT UPDATE (
     uptime_ms,
     ts_received,
     source
-) ON boots TO ingestor;
+) ON boots TO processor;
 
 GRANT UPDATE (
     is_placeholder,
@@ -60,7 +63,7 @@ GRANT UPDATE (
     variety,
     created_at,
     ts_received
-) ON sessions TO ingestor;
+) ON sessions TO processor;
 
 GRANT UPDATE (
     is_placeholder,
@@ -80,15 +83,9 @@ GRANT UPDATE (
     state,
     end_reason,
     sd_imported_at
-) ON runs TO ingestor;
+) ON runs TO processor;
 
-GRANT UPDATE (
-    status,
-    lines_total,
-    lines_ok,
-    lines_error,
-    lines_duplicate
-) ON imports TO ingestor;
+GRANT UPDATE (status) ON imports TO processor;
 
 -- evaluator (Auswertung) -----------------------------------------------------------
 

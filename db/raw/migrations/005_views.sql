@@ -1,8 +1,8 @@
 CREATE VIEW devices_current AS
 SELECT
     d.device_id,
-    d.hardware_rev,
-    d.notes,
+    n.hardware_rev,
+    n.notes,
     b.boot_id,
     b.device_name,
     b.fw,
@@ -10,6 +10,7 @@ SELECT
     st.status,
     sc.status_since
 FROM devices d
+LEFT JOIN device_notes n ON n.device_id = d.device_id
 LEFT JOIN LATERAL (
     SELECT boot_id, device_name, fw
     FROM boots
@@ -175,4 +176,108 @@ SELECT 'orphan', 'annotations', a.device_id, NULL, a.run_id, NULL::uuid, min(a.t
 FROM annotations a
 WHERE a.run_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.device_id = a.device_id AND r.run_id = a.run_id)
-GROUP BY a.device_id, a.run_id;
+GROUP BY a.device_id, a.run_id
+UNION ALL
+SELECT 'orphan', 'device_notes', n.device_id, NULL, NULL, NULL::uuid, NULL::timestamptz
+FROM device_notes n
+WHERE NOT EXISTS (SELECT 1 FROM devices d WHERE d.device_id = n.device_id)
+UNION ALL
+SELECT 'orphan', 'run_notes', n.device_id, NULL, n.run_id, NULL::uuid, NULL::timestamptz
+FROM run_notes n
+WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.device_id = n.device_id AND r.run_id = n.run_id);
+
+
+CREATE VIEW runs_current AS
+SELECT
+    r.*,
+    n.notes,
+    CASE
+        WHEN r.state = 'finished' THEN 'finished'
+        WHEN EXISTS (
+            SELECT 1 FROM boots b
+            WHERE b.device_id = r.device_id AND b.boot_id > r.boot_id
+        ) OR EXISTS (
+            SELECT 1 FROM runs newer
+            WHERE newer.device_id = r.device_id AND newer.run_id > r.run_id
+        ) THEN 'aborted'
+        WHEN r.planned_duration_s IS NOT NULL
+            AND r.created_at + make_interval(secs => r.planned_duration_s)
+                + interval '20 minutes' < now() THEN 'overdue'
+        ELSE 'running'
+    END AS effective_state
+FROM runs r
+LEFT JOIN run_notes n ON n.device_id = r.device_id AND n.run_id = r.run_id;
+
+
+CREATE VIEW processing_backlog AS
+SELECT
+    m.id AS raw_id,
+    m.ts_received,
+    m.source,
+    m.topic,
+    m.device_id,
+    m.import_id,
+    now() - m.ts_received AS age
+FROM raw_messages m
+WHERE NOT EXISTS (
+    SELECT 1 FROM raw_processing p
+    WHERE p.raw_id = m.id AND p.ts_received = m.ts_received
+);
+
+
+CREATE VIEW processing_anomalies AS
+SELECT 'orphan' AS anomaly, p.raw_id, p.ts_received, p.duplicate_of
+FROM raw_processing p
+WHERE NOT EXISTS (
+    SELECT 1 FROM raw_messages m
+    WHERE m.id = p.raw_id AND m.ts_received = p.ts_received
+)
+UNION ALL
+SELECT 'duplicate_of_missing', p.raw_id, p.ts_received, p.duplicate_of
+FROM raw_processing p
+WHERE p.duplicate_of IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM raw_messages m WHERE m.id = p.duplicate_of)
+UNION ALL
+SELECT 'duplicate_of_self', p.raw_id, p.ts_received, p.duplicate_of
+FROM raw_processing p
+WHERE p.duplicate_of = p.raw_id
+UNION ALL
+SELECT 'duplicate_of_other_source', p.raw_id, p.ts_received, p.duplicate_of
+FROM raw_processing p
+JOIN raw_messages orig ON orig.id = p.duplicate_of
+WHERE orig.source <> p.source
+UNION ALL
+SELECT 'duplicate_of_chain', p.raw_id, p.ts_received, p.duplicate_of
+FROM raw_processing p
+JOIN raw_processing orig ON orig.raw_id = p.duplicate_of
+WHERE orig.result IN ('duplicate', 'conflict');
+
+
+CREATE VIEW imports_summary AS
+SELECT
+    i.*,
+    c.device_id,
+    c.device_count,
+    c.lines_ok,
+    c.lines_duplicate,
+    c.lines_conflict,
+    c.lines_error,
+    c.lines_superseded,
+    c.lines_ignored,
+    c.lines_unprocessed
+FROM imports i
+LEFT JOIN LATERAL (
+    SELECT
+        min(p.device_id) AS device_id,
+        count(DISTINCT p.device_id) AS device_count,
+        count(*) FILTER (WHERE p.result = 'ok') AS lines_ok,
+        count(*) FILTER (WHERE p.result = 'duplicate') AS lines_duplicate,
+        count(*) FILTER (WHERE p.result = 'conflict') AS lines_conflict,
+        count(*) FILTER (WHERE p.result = 'error') AS lines_error,
+        count(*) FILTER (WHERE p.result = 'superseded') AS lines_superseded,
+        count(*) FILTER (WHERE p.result = 'ignored') AS lines_ignored,
+        count(*) FILTER (WHERE p.raw_id IS NULL) AS lines_unprocessed
+    FROM raw_messages m
+    LEFT JOIN raw_processing p ON p.raw_id = m.id AND p.ts_received = m.ts_received
+    WHERE m.import_id = i.import_id
+) c ON true;

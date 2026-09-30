@@ -1,15 +1,18 @@
 # ADR 0002: Spalten der Rohdaten-Datenbank
 
-Stand: 2026-09-29
+Stand: 2026-09-30
 Status: angenommen
 
 Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen der Rohdaten-DB fest. Grundlage ist das Nachrichtenschema [`schemas/v2/`](../../schemas/v2/). Die Änderungen gegenüber `v1`, die für diese Entscheidungen nötig waren, stehen im Abschnitt [Schemaänderungen v1 → v2](#schemaänderungen-v1--v2).
+
+**(angepasst durch ADR 0003)** Der Ingest ist ELT ([ADR 0003](0003-ingest-elt.md)): Die Ingest-Dienste (MQTT-Ingest, SD-Importer) schreiben nur `raw_messages` und `imports`; alle übrigen Tabellen schreibt `processor`. Wo dieses Dokument vom „Ingestor“ spricht, ist für alles außer dem Anlanden `processor` gemeint.
 
 ## Überblick
 
 | Tabelle | Quelle (`k`) | Art | Status |
 |---|---|---|---|
 | `raw_messages` | alle | Hypertable (`ts_received`) | festgelegt |
+| `raw_processing` | – | Hypertable (`ts_received`) | festgelegt in [ADR 0003](0003-ingest-elt.md#b2-spalten) |
 | `measurements` | `data` | Hypertable (`ts_device`) | festgelegt |
 | `tcs_captures` | `data.m.tcs3448[]` | Hypertable (`ts_device`) | festgelegt |
 | `telemetry` | `tele` | Hypertable (`ts_device`) | festgelegt |
@@ -20,6 +23,7 @@ Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen
 | `command_acks` | `ack` | normal | festgelegt |
 | `boots` | `info` | normal | festgelegt |
 | `devices` | – | normal | festgelegt |
+| `device_notes`, `run_notes` | – (von Hand) | normal | festgelegt in [ADR 0003, F1](0003-ingest-elt.md#f1-handgepflegte-daten-in-eigenen-tabellen) |
 | `device_status` | `status` (Klartext, Last Will) | normal | festgelegt |
 | `runs` | `run` (`ev: start/end`) | normal | festgelegt |
 | `run_events` | – | normal | festgelegt |
@@ -85,7 +89,7 @@ Das Schema liefert `ts` der Pico-Datensätze in **ganzen Unix-Sekunden** (null, 
 **Beim Ingest:**
 - `ts_device_reported` = `ts`
 - `ts_device` = `ts`, sekundengenau; bei `ts` = null `ts_device = boots.ts_anchor + up`
-- **Fester Anker pro Boot:** Beim ersten Kontakt mit einem Boot (egal welcher Datensatz, auch als Platzhalter) setzt der Ingestor `boots.ts_anchor = ts_received − up` bzw. beim SD-Import `Import-Zeitpunkt − up`, also die geschätzte Wall-Clock-Zeit bei `up = 0`. Der Anker wird danach nie mehr geändert.
+- **Fester Anker pro Boot:** Beim ersten Kontakt mit einem Boot (egal welcher Datensatz, auch als Platzhalter) setzt der Ingestor `boots.ts_anchor = ts_received − up` bzw. beim SD-Import `Import-Zeitpunkt − up`, also die geschätzte Wall-Clock-Zeit bei `up = 0`. Der Anker wird danach nie mehr geändert. **(angepasst durch ADR 0003)** Gesetzt wird er von `processor` aus `raw_messages.ts_received` der ersten verarbeiteten Nachricht des Boots (bei SD-Zeilen ist das der Import-Zeitpunkt); damit ist er auch beim Neuaufbau reproduzierbar.
 - Warum: Die Hypertables erzwingen Eindeutigkeit nur mit der Zeitspalte im Schlüssel (`… seq, source, ts_device`). Eine Schätzung pro Empfang würde für ein QoS-Duplikat oder eine zweite SD-Kopie ein anderes `ts_device` liefern, das Duplikat würde nicht erkannt. Mit dem Anker hängt die Schätzung nur von `up` ab und ist für denselben Datensatz immer gleich.
 
 | Variante | Tradeoff |
@@ -124,7 +128,7 @@ Hypertable auf `ts_received`, PK `(id, ts_received)`.
 | `mqtt_dup` | `boolean`, nullable | DUP-Flag des Brokers |
 | `mqtt_retained` | `boolean`, nullable | RETAIN-Flag beim Empfang: `true` = gespeicherte Nachricht, die der Broker beim (Re-)Connect erneut zustellt |
 | `payload` | `text` | Original |
-| `parse_error` | `text`, nullable | `NULL` = erfolgreich geparst |
+| `decode_note` | `text`, nullable | **(angepasst durch ADR 0003, vorher `parse_error`)** Vermerk der Ingest-Dienste, welche ungültigen Bytes ersetzt oder entfernt wurden; `NULL` = `payload` ist byte-genau das Original. Das Ergebnis der Verarbeitung steht in `raw_processing` |
 
 **`payload` als `text`:**
 
@@ -134,7 +138,7 @@ Hypertable auf `ts_received`, PK `(id, ts_received)`.
 | `bytea` | Byte für Byte exakt, zum Lesen ist `convert_from()` nötig. |
 | `jsonb` | Direkt abfragbar. Normalisiert die Daten und kann ungültiges JSON nicht speichern, also genau die Fälle, für die die Tabelle da ist. |
 
-**Ungültige Bytes** (z. B. Nullbytes am Ende einer SD-Datei nach einem Stromausfall): Sie werden ersetzt bzw. entfernt, und `parse_error` erhält einen Vermerk. Bei SD-Dateien liegt das Original im Dateiarchiv. Bei MQTT gehen die Originalbytes in diesem seltenen Fall verloren. Verworfen: solche Zeilen gar nicht speichern und nur zählen.
+**Ungültige Bytes** (z. B. Nullbytes am Ende einer SD-Datei nach einem Stromausfall): Sie werden ersetzt bzw. entfernt, und `decode_note` beschreibt, was verändert wurde (**angepasst durch ADR 0003**; `processor` verarbeitet die Nachricht trotzdem normal). Bei SD-Dateien liegt das Original im Dateiarchiv. Bei MQTT gehen die Originalbytes in diesem seltenen Fall verloren. Verworfen: solche Zeilen gar nicht speichern und nur zählen.
 
 ### `measurements`
 
@@ -148,7 +152,7 @@ Ein Messzyklus (`k = data`). DHT22 und DS18B20 als Spalten, der TCS3448 in `tcs_
 | `ds18b20_t_c` | `double precision`, nullable, `CHECK (ds18b20_t_c between -55 and 125)` | Wert in `m.ds18b20` |
 
 - `NULL` = Sensor hat nicht geantwortet.
-- Pro Pico gibt es genau einen DS18B20; das Schema erzwingt genau einen Schlüssel in `m.ds18b20`. Seine ROM-ID steht in `boots.ds18b20_rom` (aus `info.ds18b20.rom`) statt in jeder Zeile. Der Ingestor prüft, dass der Schlüssel dazu passt.
+- Pro Pico gibt es genau einen DS18B20; das Schema erzwingt genau einen Schlüssel in `m.ds18b20`. Seine ROM-ID steht in `boots.ds18b20_rom` (aus `info.ds18b20.rom`) statt in jeder Zeile. `processor` prüft, dass der Schlüssel dazu passt (**angepasst durch ADR 0003**).
 - 85.0 °C (Einschaltwert des DS18B20) wird unverändert gespeichert. Ihn als verdächtig zu markieren ist Sache der Auswertung.
 
 ### `tcs_captures`
@@ -176,7 +180,7 @@ Eine Zeile pro Messung des TCS3448 (`data.m.tcs3448[]`).
 | Spalten pro Beleuchtung in `measurements` | Eine Tabelle, aber ca. 100 Spalten, und das geht nur, wenn jede Beleuchtung höchstens einmal pro Zyklus vorkommt. |
 | `jsonb` | Einfach, aber gerade die Spektraldaten würden per JSON abgefragt. |
 
-Zwischen zwei Hypertables ist kein FK möglich. Die Zuordnung zu `measurements` stellt der Ingestor sicher, indem er beide Tabellen in derselben Transaktion schreibt.
+Zwischen zwei Hypertables ist kein FK möglich. Die Zuordnung zu `measurements` stellt `processor` sicher (**angepasst durch ADR 0003**), indem er beide Tabellen in derselben Transaktion schreibt.
 
 ### `telemetry`
 
@@ -277,9 +281,9 @@ Unique-Key wie alle Pico-Datensätze, zusätzlich `UNIQUE (cmd_id, device_id, so
 | Spalte | Typ | Inhalt |
 |---|---|---|
 | `device_id` | `text` PK, `CHECK` 16 Hex-Zeichen | |
-| `hardware_rev` | `text`, nullable | von Hand gepflegt |
-| `notes` | `text`, nullable | von Hand gepflegt |
-| `first_seen` | `timestamptz` | beim automatischen Anlegen gesetzt |
+| `first_seen` | `timestamptz NOT NULL` | beim automatischen Anlegen gesetzt: `ts_received` der auslösenden Nachricht (**angepasst durch ADR 0003**, vorher `now()`) |
+
+**(angepasst durch ADR 0003)** `hardware_rev` und `notes` stehen nicht mehr in `devices`, sondern in der von Hand gepflegten Tabelle `device_notes (device_id PK, hardware_rev, notes)` ohne FK, damit sie einen Neuaufbau überstehen ([ADR 0003, F1](0003-ingest-elt.md#f1-handgepflegte-daten-in-eigenen-tabellen)).
 
 Views: `last_seen` (`max(ts_received)`) und der Name aus dem letzten Boot (`boots.device_name`). Ein eigenes Namensfeld gibt es nicht. Verworfen: `devices.label` von Hand, oder beides mit Vorrang für das manuelle Feld.
 
@@ -313,7 +317,7 @@ Konfiguration eines Boots aus `info`. Kommt einmal pro Boot, retained, und nach 
 |---|---|---|
 | `device_id`, `boot_id` | PK | `dev`, `boot` |
 | `is_placeholder` | `boolean` | `true`, solange `info` fehlt |
-| `created_at` | `timestamptz NOT NULL DEFAULT now()` | Anlegezeit der Zeile in der Pipeline; Alter offener Platzhalter |
+| `created_at` | `timestamptz NOT NULL` | Anlegezeit der Zeile in der Pipeline: `ts_received` der auslösenden Nachricht (**angepasst durch ADR 0003**, vorher `DEFAULT now()`); Alter offener Platzhalter |
 | `ts_anchor` | `timestamptz NOT NULL` | geschätzte Wall-Clock-Zeit bei `up = 0`, beim ersten Kontakt gesetzt und nie geändert; Grundlage für `ts_device` unsynchronisierter Datensätze (siehe [Zeit](#zeit)) |
 | `fw` | `text`, nullable | `fw` |
 | `device_name` | `text`, nullable | `sys.device_name` |
@@ -338,7 +342,7 @@ Konfiguration eines Boots aus `info`. Kommt einmal pro Boot, retained, und nach 
 
 Zusätzlich `CHECK (sd_free_b <= sd_total_b)` und `CHECK ((ts_quality = 'synced') = (ts_device_reported IS NOT NULL))`: `synced` heißt genau, dass der Pico `ts` gemeldet hat.
 
-Die `info`-Spalten sind nullable, weil der Ingestor einen **Platzhalter** anlegt, wenn Daten vor `info` ankommen (analog zu `runs`).
+Die `info`-Spalten sind nullable, weil `processor` (**angepasst durch ADR 0003**) einen **Platzhalter** anlegt, wenn Daten vor `info` ankommen (analog zu `runs`).
 
 | Entscheidung | Verworfen |
 |---|---|
@@ -357,7 +361,7 @@ Aus `k = run` mit `ev = start` bzw. `ev = end`. Die Zeile entsteht beim Start (o
 | `boot_id` | `integer`, FK `(device_id, boot_id)` → `boots` | `boot` |
 | `session_id` | `uuid`, nullable, FK `sessions` | Start: `session` |
 | `is_placeholder` | `boolean` | Start noch nicht empfangen |
-| `created_at` | `timestamptz NOT NULL DEFAULT now()` | Anlegezeit der Zeile in der Pipeline; Alter offener Platzhalter |
+| `created_at` | `timestamptz NOT NULL` | Anlegezeit der Zeile in der Pipeline: `ts_received` der auslösenden Nachricht (**angepasst durch ADR 0003**, vorher `DEFAULT now()`); Alter offener Platzhalter |
 | `planned_duration_s` | `integer`, nullable | Start: `dur`, `NULL` = unbegrenzt |
 | `start_cmd_id` | `uuid`, nullable | Start: `cmd_id`, `NULL` = am Gerät gestartet |
 | `stop_cmd_id` | `uuid`, nullable | Ende: `cmd_id`, `NULL` = nicht per Befehl beendet |
@@ -365,34 +369,27 @@ Aus `k = run` mit `ev = start` bzw. `ev = end`. Die Zeile entsteht beim Start (o
 | `ts_quality_start`, `ts_quality_end` | `text`, nullable, `CHECK` wie `ts_quality` | |
 | `uptime_start_ms`, `uptime_end_ms` | `bigint`, nullable | `up` von Start bzw. Ende |
 | `seq_start`, `seq_end` | `integer`, nullable | `seq` der `run`-Datensätze (zählt pro Boot), für die Lückenprüfung dieses Typs |
-| `state` | `text`, `CHECK (state in ('running','finished','aborted'))` | |
-| `end_reason` | `text`, nullable, `CHECK (end_reason in ('duration','manual','error','aborted'))` | Ende: `reason`; `aborted` setzt nur die Pipeline |
+| `state` | `text`, `CHECK (state in ('running','finished'))` | **angepasst durch ADR 0003:** ohne `aborted`, das die View `runs_current` berechnet |
+| `end_reason` | `text`, nullable, `CHECK (end_reason in ('duration','manual','error'))` | Ende: `reason` (**angepasst durch ADR 0003:** ohne `aborted`) |
 | `n_data` | `integer`, nullable | Ende: `n_data`; die `data`-`seq` der Messreihe laufen von 0 bis `n_data − 1` |
 | `sd_imported_at` | `timestamptz`, nullable | |
-| `notes` | `text`, nullable | |
 
-`run`-Datensätze kommen über MQTT und SD. Welche Quelle zuerst ankommt, füllt die Zeile; die andere Kopie steht nur in `raw_messages`. Die Vollständigkeitsprüfung ist `count(*) = n_data` pro Quelle in `measurements`.
+`run`-Datensätze kommen über MQTT und SD. Welche Quelle zuerst ankommt, füllt die Zeile; die andere Kopie steht nur in `raw_messages`. **(angepasst durch ADR 0003)** Maßgeblich ist, welche Quelle `processor` zuerst verarbeitet; die andere Kopie bekommt in `raw_processing` `result = superseded`. Dasselbe gilt für `info` und `boots`. Die Vollständigkeitsprüfung ist `count(*) = n_data` pro Quelle in `measurements`.
 
-**Zustand und Grund passen zusammen:**
+**Zustand und Grund passen zusammen** (**angepasst durch ADR 0003:** ohne den Fall `aborted`):
 
 ```sql
 CHECK ((state = 'running'  AND end_reason IS NULL)
-    OR (state = 'finished' AND end_reason IN ('duration','manual','error'))
-    OR (state = 'aborted'  AND end_reason = 'aborted'))
+    OR (state = 'finished' AND end_reason IN ('duration','manual','error')))
 ```
 
-Fängt Fehler im Ingestor ab; eine Zustandsänderung setzt beide Spalten in einem `UPDATE`.
+Fängt Fehler in `processor` ab (**angepasst durch ADR 0003**); eine Zustandsänderung setzt beide Spalten in einem `UPDATE`.
 
 **Weitere Konsistenzregeln:** echte Messreihen haben die Start-Felder (`runs_start_complete`), `finished` hat die Ende-Felder und `n_data` (`runs_end_complete`), `running` hat keine Ende-Felder (`runs_running_without_end`), das Ende liegt nach dem Start (`uptime_end_ms >= uptime_start_ms`, `seq_end > seq_start`; Start und Ende sind `run`-Datensätze im selben Boot).
 
-**Ende nach `aborted`:** Kommt der Ende-Datensatz erst nach Ablauf der Frist an (typisch: Netzausfall, Ende erst per SD-Import), korrigiert der Ingestor bzw. SD-Importer die Messreihe von `aborted` auf `finished` mit dem gemeldeten `end_reason`. `run_events` hält fest, dass sie zwischenzeitlich `aborted` war.
+**Ende nach `aborted`** (**angepasst durch ADR 0003**): `aborted` wird nicht mehr gespeichert, ein spätes Ende ist einfach `running` → `finished`. Ob eine laufende Messreihe in Wahrheit schon zu Ende ist, berechnet die View `runs_current` (`effective_state`: `aborted` bei neuerem Boot oder neuerer Messreihe desselben Picos, `overdue` bei `created_at` + `planned_duration_s` + 20 min < `now()`), siehe [ADR 0003, G](0003-ingest-elt.md#g-ende-einer-messreihe-aborted-und-overdue-berechnet). Die frühere Entscheidung „auf `finished` korrigieren, Zwischenstand in `run_events`“ entfällt damit.
 
-| Variante | Tradeoff |
-|---|---|
-| **Auf `finished` korrigieren** ✅ | `runs` zeigt, wie die Messreihe tatsächlich geendet hat; der Zwischenstand bleibt in `run_events` nachvollziehbar. Eine erste Auswertung auf `aborted`-Basis muss mit dem neuen Datenstand wiederholt werden. |
-| `aborted` beibehalten, Ende-Felder trotzdem füllen | Entscheidung der Pipeline bleibt stehen. `state` widerspricht den Ende-Feldern; der `CHECK` bräuchte eine Ausnahme. |
-
-**`notes` geschützt:** Der Ingestor bekommt `UPDATE` nur auf die Spalten, die er setzt (`GRANT UPDATE (is_placeholder, session_id, planned_duration_s, start_cmd_id, stop_cmd_id, ts_start, ts_quality_start, uptime_start_ms, seq_start, ts_end, ts_quality_end, uptime_end_ms, seq_end, state, end_reason, n_data, sd_imported_at) ON runs TO ingestor`). `notes` pflegt nur `migrator`; ein Fehler im Ingestor kann sie nicht überschreiben. Dasselbe Muster gilt für von Hand gepflegte Spalten in anderen Tabellen.
+**Spaltenweises `UPDATE`:** `processor` (**angepasst durch ADR 0003**, vorher `ingestor`) bekommt `UPDATE` nur auf die Spalten, die er setzt (`GRANT UPDATE (is_placeholder, session_id, planned_duration_s, start_cmd_id, stop_cmd_id, ts_start, ts_quality_start, uptime_start_ms, seq_start, ts_end, ts_quality_end, uptime_end_ms, seq_end, state, end_reason, n_data, sd_imported_at) ON runs TO processor`). **(angepasst durch ADR 0003)** `runs.notes` entfällt; Notizen zu Messreihen stehen in der von Hand gepflegten Tabelle `run_notes (device_id, run_id, notes)`, PK `(device_id, run_id)`, ohne FK ([ADR 0003, F1](0003-ingest-elt.md#f1-handgepflegte-daten-in-eigenen-tabellen)). Handgepflegte Spalten in Tabellen von `processor` gibt es nicht mehr.
 
 ### `run_events`
 
@@ -402,11 +399,11 @@ Lebenslauf einer Messreihe: Zustandswechsel **und** Meilensteine ohne Zustandswe
 |---|---|---|
 | `id` | `bigint generated always as identity` PK | |
 | `device_id`, `run_id` | `NOT NULL`, FK `(device_id, run_id)` → `runs` | |
-| `ts` | `timestamptz NOT NULL DEFAULT now()` | Zeitpunkt in der Pipeline, nicht auf dem Pico |
+| `ts` | `timestamptz NOT NULL` | Zeitpunkt in der Pipeline, nicht auf dem Pico: `ts_received` der auslösenden Nachricht (**angepasst durch ADR 0003**, vorher `DEFAULT now()`) |
 | `old_state` | `text NULL`, `CHECK` wie `runs.state` | `NULL` beim Anlegen durch den Start-Datensatz |
 | `new_state` | `text NOT NULL`, `CHECK` wie `runs.state` | bei Meilensteinen gleich `old_state` |
-| `trigger` | `text NOT NULL`, `CHECK (trigger in ('run_start','run_end','timeout','sd_import','manual'))` | Auslöser |
-| `source` | `source_t NULL` | Übertragungsweg des auslösenden Datensatzes (`run_start`, `run_end`); `NULL` bei `timeout`, `manual` |
+| `trigger` | `text NOT NULL`, `CHECK (trigger in ('run_start','run_end','sd_import'))` | Auslöser (**angepasst durch ADR 0003:** ohne `timeout` und `manual`) |
+| `source` | `source_t` | Übertragungsweg des auslösenden Datensatzes; bei `sd_import` immer `sd`. **(angepasst durch ADR 0003)** Ohne `timeout` und `manual` ist `source` immer gesetzt und kann `NOT NULL` werden |
 | `detail` | `text NULL` | z. B. `cmd_id`, Dateiname des Imports |
 
 | Situation | `old_state` → `new_state` | `trigger` | `source` |
@@ -414,18 +411,16 @@ Lebenslauf einer Messreihe: Zustandswechsel **und** Meilensteine ohne Zustandswe
 | Start-Datensatz legt die Messreihe an | `NULL` → `running` | `run_start` | `mqtt`/`sd` |
 | Start-Datensatz füllt einen Platzhalter auf | `running` → `running` | `run_start` | `mqtt`/`sd` |
 | Ende kommt | `running` → `finished` | `run_end` | `mqtt`/`sd` |
-| Frist abgelaufen | `running` → `aborted` | `timeout` | `NULL` |
-| Ende kommt nachträglich | `aborted` → `finished` | `run_end` | meist `sd` |
 | SD-Datei importiert (`sd_imported_at` gesetzt) | unverändert | `sd_import` | `sd` |
-| Korrektur von Hand | beliebig | `manual` | `NULL` |
 
 | Entscheidung | Verworfen |
 |---|---|
 | Kein Ereignis für das Anlegen eines Platzhalters; ein aufgefüllter Platzhalter zeigt sich als `run_start` mit `running` → `running` | Eigener Auslöser `placeholder` (`NULL` → `running`) |
 | Alle Meilensteine, auch ohne Zustandswechsel | Nur Zustandswechsel (`CHECK (old_state <> new_state)`); SD-Import wäre dann nur als Zeitstempel in `runs` sichtbar |
 | Spalte `source` für den Übertragungsweg | Übertragungsweg nur über den Auslöser (`sd_import`) ableiten |
+| **(ADR 0003)** Kein `timeout` (`aborted` wird berechnet) und kein `manual` (keine Handänderungen an Projektionen) | beide Auslöser behalten |
 
-Rechte: Der Ingestor und der SD-Importer schreiben nur (`INSERT`), jeweils in derselben Transaktion wie die Änderung an `runs`.
+Rechte: `processor` (**angepasst durch ADR 0003**, vorher Ingestor und SD-Importer) schreibt nur (`INSERT`), jeweils in derselben Transaktion wie die Änderung an `runs`. Das Ereignis `sd_import` schreibt er beim Abschluss eines Imports ([ADR 0003, D3](0003-ingest-elt.md#d3-abschluss-durch-processor)).
 
 ### `sessions`
 
@@ -446,7 +441,7 @@ Aus `k = session` (vom Laptop, ohne Pico-Header).
 
 **Nicht übernommen:** `desc`, `setup` und `by` aus dem Schema. Beschreibung und Aufbau werden nicht gebraucht; welche Picos zu einer Session gehören, ergibt sich aus `runs.session_id`, eine Urheber-Spalte ist daher überflüssig. Die Felder bleiben vorerst im Schema `v2` und stehen im Original in `raw_messages`.
 
-**Platzhalter:** `runs`, `commands` und `annotations` verweisen per FK auf `sessions`. MQTT garantiert keine Reihenfolge über Topics hinweg, und die `session`-Nachricht kann fehlen. Trifft eine unbekannte `session_id` ein, legt der Ingestor deshalb eine Platzhalter-Session an (wie bei `boots` und `runs`); die `session`-Nachricht füllt sie später auf. Der FK wird sofort geprüft (nicht `DEFERRABLE`), der Ingestor legt den Platzhalter also vor dem verweisenden Datensatz an.
+**Platzhalter:** `runs`, `commands` und `annotations` verweisen per FK auf `sessions`. MQTT garantiert keine Reihenfolge über Topics hinweg, und die `session`-Nachricht kann fehlen. Trifft eine unbekannte `session_id` ein, legt `processor` (**angepasst durch ADR 0003**) deshalb eine Platzhalter-Session an (wie bei `boots` und `runs`); die `session`-Nachricht füllt sie später auf. Der FK wird sofort geprüft (nicht `DEFERRABLE`), `processor` legt den Platzhalter also vor dem verweisenden Datensatz an.
 
 | Variante | Tradeoff |
 |---|---|
@@ -473,7 +468,7 @@ Aus `k = tag` (vom Laptop, ohne Pico-Header; **noch nicht im Schema**, siehe [N�
 - **Aktueller Stand** per View `run_tags_current`: pro `(device_id, run_id, key)` die Zeile mit dem neuesten `ts` (bei Gleichstand `ts_received`), davon nur die mit `value IS NOT NULL`. Weiterhin gilt: ein Wert pro Schlüssel.
 - **Index** auf `(device_id, run_id, key, ts DESC)` für die View.
 - **Kein Fremdschlüssel** auf `runs` (und `devices`). Ein Tag kann vor dem Start-Datensatz der Messreihe ankommen, und ein Platzhalter für die Messreihe ist nicht möglich, weil die Tag-Nachricht den Boot nicht kennt. Verwaiste Tags (z. B. vertippte Messreihen-ID) findet eine Abfrage `LEFT JOIN runs … WHERE runs.run_id IS NULL`, angezeigt im selben Grafana-Panel wie offene Platzhalter.
-- **Rechte:** Der Ingestor braucht nur `INSERT` (Duplikate per `ON CONFLICT (tag_id) DO NOTHING`), kein `UPDATE`.
+- **Rechte:** `processor` (**angepasst durch ADR 0003**) braucht nur `INSERT` (Duplikate per `ON CONFLICT (tag_id) DO NOTHING`), kein `UPDATE`.
 
 | Entscheidung | Verworfen |
 |---|---|
@@ -504,40 +499,45 @@ Aus `k = annotation` (vom Laptop, ohne Pico-Header).
 
 Eine Zeile pro importierter SD-Datei. Jede SD-Zeile in `raw_messages` verweist per `import_id` hierher.
 
+**(angepasst durch ADR 0003)** Der SD-Importer legt die Zeile zusammen mit allen Zeilen der Datei in einer Transaktion an; den Endstatus setzt `processor`. `device_id` und die Zeilenzahlen außer `lines_total` sind entfallen und kommen per View `imports_summary` aus `raw_processing` ([ADR 0003, D](0003-ingest-elt.md#d-sd-import)).
+
 | Spalte | Typ | Inhalt |
 |---|---|---|
 | `import_id` | `bigint generated always as identity` PK | |
 | `file_hash` | `text NOT NULL UNIQUE`, `CHECK (file_hash ~ '^[0-9a-f]{64}$')` | SHA-256 des Inhalts als Hex, vergleichbar mit `sha256sum`; dieselbe Datei wird nicht zweimal importiert |
 | `file_name` | `text NOT NULL` | Name beim Import |
 | `archive_path` | `text NOT NULL` | Ablageort in `data/archive/` |
-| `device_id` | `device_id_t NULL`, FK `devices` | aus dem Inhalt; leer, wenn keine Zeile lesbar war |
 | `imported_at` | `timestamptz NOT NULL DEFAULT now()` | |
-| `status` | `text NOT NULL`, `CHECK (status in ('complete','incomplete','failed'))` | siehe unten |
-| `lines_total`, `lines_ok`, `lines_error`, `lines_duplicate` | `integer NOT NULL DEFAULT 0`, `CHECK (>= 0)` | Zeilenzahlen, siehe unten |
+| `status` | `text NOT NULL`, `CHECK (status in ('landed','complete','incomplete','failed'))` | siehe unten |
+| `lines_total` | `integer NOT NULL DEFAULT 0`, `CHECK (>= 0)` | alle Zeilen der Datei |
 
-**Status:** `complete` = alle Zeilen gelesen und Ende-Datensatz der Messreihe vorhanden; `incomplete` = kein Ende-Datensatz oder letzte Zeile abgeschnitten (Stromausfall); `failed` = Datei ließ sich gar nicht verarbeiten.
+**Status:**
 
-**Zeilenzahlen:**
-- `lines_total`: alle Zeilen der Datei
-- `lines_ok`: neu in die Datentabellen übernommen
-- `lines_error`: nicht verarbeitbar (ungültiges JSON, Schemafehler, abgeschnittene letzte Zeile); stehen mit `parse_error` in `raw_messages`
-- `lines_duplicate`: gültige Zeilen, deren Datensatz **mit `source = sd` bereits in der Datentabelle steht**, weil er schon aus einer anderen Datei importiert wurde (z. B. eine zweite, längere Kopie derselben Messreihe). Der Unique-Key der Datentabelle verhindert die doppelte Zeile, die SD-Zeile steht trotzdem in `raw_messages`. **Kein Duplikat** ist ein Datensatz, der bereits per MQTT vorliegt: MQTT- und SD-Kopie haben unterschiedliche `source` und werden bewusst nebeneinander gespeichert.
+| Status | gesetzt von | Bedeutung |
+|---|---|---|
+| `landed` | SD-Importer | alle Zeilen in `raw_messages`, Verarbeitung ausstehend |
+| `failed` | SD-Importer | Datei ließ sich gar nicht verarbeiten, keine Zeilen angelandet |
+| `complete` | `processor` | alle Zeilen verarbeitet, Ende-Datensatz der Messreihe vorhanden, letzte Zeile nicht abgeschnitten |
+| `incomplete` | `processor` | alle Zeilen verarbeitet, aber kein Ende-Datensatz oder letzte Zeile abgeschnitten (Stromausfall) |
 
-Die Summe der Zeilenzahlen wird nicht per `CHECK` gegen `lines_total` geprüft.
+**Zeilenzahlen** (View `imports_summary`): Anzahl der Zeilen eines Imports je `result` in `raw_processing`. `duplicate` heißt dort: Der Datensatz steht **mit `source = sd` bereits in der Datentabelle**, weil er schon aus einer anderen Datei importiert wurde (z. B. eine zweite, längere Kopie derselben Messreihe). **Kein Duplikat** ist ein Datensatz, der bereits per MQTT vorliegt: MQTT- und SD-Kopie haben unterschiedliche `source` und werden bewusst nebeneinander gespeichert.
 
-**Messreihe:** Eine SD-Datei entspricht einer Messreihe. `imports` hat keine Spalte `run_id`; welche Datei zu einer Messreihe gehört, ergibt sich über `raw_messages` (`import_id` → Inhalt).
+**Messreihe und Pico:** Eine SD-Datei entspricht einer Messreihe. `imports` hat weder `run_id` noch `device_id`; beides ergibt sich über die Stand-Zeilen des Imports (`raw_messages.import_id` → `raw_processing`).
 
 | Entscheidung | Verworfen |
 |---|---|
-| Messreihe nur über `raw_messages` ableiten | Spalte `run_id` in `imports`: direkte Abfrage, aber redundant zum Inhalt |
+| Messreihe nur ableiten | Spalte `run_id` in `imports`: direkte Abfrage, aber redundant zum Inhalt |
+| `device_id` nur ableiten (**ADR 0003**) | von `processor` nachtragen (gespeicherte Ableitung); SD-Importer liest `dev` aus der ersten Zeile (parst doch wieder, zwei Schreiber auf `devices`) |
 | `file_hash` als Hex-`text` | `bytea` (32 Byte): kompakter, in SQL nicht direkt lesbar |
-| Zeilenzahlen nicht gegeneinander prüfen | `CHECK (lines_ok + lines_error + lines_duplicate = lines_total)`: fängt Zählfehler ab, verlangt eine eindeutige Kategorie pro Zeile |
+| Zeilenzahlen per View (**ADR 0003**) | gespeichert in `lines_ok`, `lines_error`, `lines_duplicate`: nach einem Neuaufbau veraltet, passen nicht zu allen `result`-Werten |
 
-**Rechte:** Der Importer legt die Zeile zu Beginn an (er braucht die `import_id` für `raw_messages`) und trägt `status` und Zeilenzahlen am Ende nach: `INSERT` und spaltenweise `UPDATE (status, lines_total, lines_ok, lines_error, lines_duplicate)`.
+**Rechte:** Der SD-Importer (Rolle `ingestor`) braucht nur `INSERT`: Er legt die Zeile gleich mit `landed` oder `failed` an. `processor` bekommt `UPDATE (status)`.
 
 ### `clock_corrections`
 
 Kopie der Korrekturparameter aus der Ergebnis-DB, ein Abschnitt pro Zeitraum zwischen zwei Synchronisationen. Die View wendet pro Abschnitt die neueste `analysis_version` an.
+
+**(angepasst durch ADR 0003)** `evaluator` füllt die Tabelle per periodischem Abgleich mit der Ergebnis-DB; Boots, die es noch nicht gibt, versucht er beim nächsten Lauf erneut. Beim Neuaufbau wird sie im selben `TRUNCATE` wie `boots` mitgeleert und so wieder gefüllt ([ADR 0003, F3](0003-ingest-elt.md#f3-clock_corrections-abgleich-durch-evaluator)).
 
 | Spalte | Typ | Inhalt |
 |---|---|---|
@@ -558,12 +558,16 @@ PK `(device_id, boot_id, correction_version, up_from_ms)`. Eine `correction_vers
 
 | View | Inhalt |
 |---|---|
-| `devices_current` | pro Pico: Stammdaten, letzter echter Boot (`device_name`, `fw`), `last_seen` (neuester Empfang in `raw_messages`), `status` (letzter Eintrag in `device_status`, auch retained, weil der retained Wert den aktuellen Zustand zeigt) und `status_since` (letzter echter Wechsel, ohne retained) |
+| `devices_current` | pro Pico: Stammdaten (mit `device_notes`, **ADR 0003**), letzter echter Boot (`device_name`, `fw`), `last_seen` (neuester Empfang in `raw_messages`), `status` (letzter Eintrag in `device_status`, auch retained, weil der retained Wert den aktuellen Zustand zeigt) und `status_since` (letzter echter Wechsel, ohne retained) |
 | `run_tags_current` | pro `(device_id, run_id, key)` der Eintrag mit dem neuesten `ts`, gelöschte Tags ausgeblendet |
 | `alerts_current` | pro `(device_id, alert_id)` der letzte Zustand |
 | `clock_corrections_current` | pro Boot die Abschnitte der höchsten `correction_version` |
 | `measurements_corrected`, `tcs_captures_corrected`, `errors_corrected`, `logs_corrected` | alle Spalten der Tabelle plus `ts_corrected` und `correction_version`; `ts_corrected = Wall-Clock bei (uptime_ms + offset_ms + drift_ppm · 10⁻⁶ · (uptime_ms − up_from_ms))`, leer ohne Korrektur |
-| `open_placeholders` | offene Platzhalter in `boots`, `runs`, `sessions` (`kind = placeholder`) und verwaiste `run_tags`/`annotations` ohne Messreihe (`kind = orphan`), mit `since`; die Frist setzt Grafana |
+| `open_placeholders` | offene Platzhalter in `boots`, `runs`, `sessions` (`kind = placeholder`) und verwaiste `run_tags`/`annotations` ohne Messreihe (`kind = orphan`), mit `since`; die Frist setzt Grafana. **(ADR 0003)** Zusätzlich verwaiste `device_notes`/`run_notes` |
+| `runs_current` | **(ADR 0003)** `runs` plus `run_notes` und `effective_state` (`finished` / `aborted` / `overdue` / `running`, siehe [ADR 0003, G](0003-ingest-elt.md#g-ende-einer-messreihe-aborted-und-overdue-berechnet)); Kulanzzeit 20 min fest in der View |
+| `processing_backlog` | **(ADR 0003)** Nachrichten in `raw_messages` ohne Zeile in `raw_processing`, mit Alter; Grundlage für den Verzugs-Alarm |
+| `processing_anomalies` | **(ADR 0003)** Stand-Zeilen ohne Original sowie Verstöße gegen die Regeln für `duplicate_of` (andere `source`, Kette, Verweis auf sich selbst) |
+| `imports_summary` | **(ADR 0003)** pro Import `imports` plus abgeleitete `device_id` und Zeilenzahlen je `result` |
 
 Entscheidungen: `last_seen` aus `raw_messages` (verworfen: `telemetry`, nur alle ~60 s); korrigierte Zeit für `measurements`, `tcs_captures`, `errors`, `logs` (verworfen: `telemetry` und die übrigen Ereignistabellen); `alerts_current` aufgenommen. Die Views laufen mit den Rechten von `migrator`; die Default Privileges aus `001` geben sie für die lesenden Rollen frei.
 

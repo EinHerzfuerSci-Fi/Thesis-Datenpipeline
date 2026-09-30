@@ -18,10 +18,10 @@ CREATE DOMAIN ts_quality_t AS text
 COMMENT ON DOMAIN ts_quality_t IS
     'synced: ts vom Pico gesetzt (NTP); estimated: ts war null, ts_device geschätzt.';
 
-GRANT USAGE ON SCHEMA public TO ingestor, evaluator, grafana_ro;
+GRANT USAGE ON SCHEMA public TO ingestor, processor, evaluator, grafana_ro;
 
 ALTER DEFAULT PRIVILEGES FOR ROLE migrator IN SCHEMA public
-    GRANT SELECT ON TABLES TO ingestor, evaluator, grafana_ro;
+    GRANT SELECT ON TABLES TO ingestor, processor, evaluator, grafana_ro;
 
 ALTER DEFAULT PRIVILEGES FOR ROLE migrator IN SCHEMA public
-    GRANT USAGE ON SEQUENCES TO ingestor;
+    GRANT USAGE ON SEQUENCES TO ingestor, processor;

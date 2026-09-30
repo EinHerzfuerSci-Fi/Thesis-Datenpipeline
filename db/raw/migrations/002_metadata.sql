@@ -1,6 +1,10 @@
 CREATE TABLE devices (
     device_id device_id_t PRIMARY KEY,
-    first_seen timestamptz NOT NULL DEFAULT now(),
+    first_seen timestamptz NOT NULL
+);
+
+CREATE TABLE device_notes (
+    device_id device_id_t PRIMARY KEY,
     hardware_rev text NULL,
     notes text NULL
 );
@@ -9,7 +13,7 @@ CREATE TABLE boots (
     device_id device_id_t NOT NULL REFERENCES devices,
     boot_id integer NOT NULL CHECK (boot_id >= 0),
     is_placeholder boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL DEFAULT now(),
+    created_at timestamptz NOT NULL,
     ts_anchor timestamptz NOT NULL,
 
     fw text NULL,
@@ -92,7 +96,7 @@ CREATE TABLE runs (
     boot_id integer NOT NULL,
     session_id uuid NULL REFERENCES sessions,
     is_placeholder boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL DEFAULT now(),
+    created_at timestamptz NOT NULL,
 
     planned_duration_s integer NULL CHECK (planned_duration_s > 0),
     start_cmd_id uuid NULL,
@@ -111,7 +115,6 @@ CREATE TABLE runs (
     state text NOT NULL DEFAULT 'running',
     end_reason text NULL,
     sd_imported_at timestamptz NULL,
-    notes text NULL,
 
     PRIMARY KEY (device_id, run_id),
     FOREIGN KEY (device_id, boot_id) REFERENCES boots,
@@ -119,7 +122,6 @@ CREATE TABLE runs (
     CONSTRAINT runs_state_end_reason CHECK (
         (state = 'running' AND end_reason IS NULL)
         OR (state = 'finished' AND end_reason IN ('duration', 'manual', 'error'))
-        OR (state = 'aborted' AND end_reason = 'aborted')
     ),
 
     CONSTRAINT runs_start_complete CHECK (
@@ -154,27 +156,30 @@ CREATE TABLE runs (
     )
 );
 
+CREATE TABLE run_notes (
+    device_id device_id_t NOT NULL,
+    run_id integer NOT NULL CHECK (run_id >= 0),
+    notes text NOT NULL,
+
+    PRIMARY KEY (device_id, run_id)
+);
+
 CREATE TABLE run_events (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     device_id device_id_t NOT NULL,
     run_id integer NOT NULL,
-    ts timestamptz NOT NULL DEFAULT now(),
-    old_state text NULL CHECK (old_state IN ('running', 'finished', 'aborted')),
-    new_state text NOT NULL CHECK (new_state IN ('running', 'finished', 'aborted')),
-    trigger text NOT NULL
-        CHECK (trigger IN ('run_start', 'run_end', 'timeout', 'sd_import', 'manual')),
-    source source_t NULL,
+    ts timestamptz NOT NULL,
+    old_state text NULL CHECK (old_state IN ('running', 'finished')),
+    new_state text NOT NULL CHECK (new_state IN ('running', 'finished')),
+    trigger text NOT NULL CHECK (trigger IN ('run_start', 'run_end', 'sd_import')),
+    source source_t NOT NULL,
     detail text NULL,
 
     FOREIGN KEY (device_id, run_id) REFERENCES runs,
 
     CONSTRAINT run_events_created_by_start CHECK (old_state IS NOT NULL OR trigger = 'run_start'),
 
-    CONSTRAINT run_events_source_matches_trigger CHECK (
-        (trigger IN ('run_start', 'run_end') AND source IS NOT NULL)
-        OR (trigger = 'sd_import' AND source = 'sd')
-        OR (trigger IN ('timeout', 'manual') AND source IS NULL)
-    )
+    CONSTRAINT run_events_sd_import_from_sd CHECK (trigger <> 'sd_import' OR source = 'sd')
 );
 
 CREATE INDEX run_events_run_ts ON run_events (device_id, run_id, ts);
@@ -197,11 +202,7 @@ CREATE TABLE imports (
         CONSTRAINT imports_file_hash_format CHECK (file_hash ~ '^[0-9a-f]{64}$'),
     file_name text NOT NULL,
     archive_path text NOT NULL,
-    device_id device_id_t NULL REFERENCES devices,
     imported_at timestamptz NOT NULL DEFAULT now(),
-    status text NOT NULL CHECK (status IN ('complete', 'incomplete', 'failed')),
-    lines_total integer NOT NULL DEFAULT 0 CHECK (lines_total >= 0),
-    lines_ok integer NOT NULL DEFAULT 0 CHECK (lines_ok >= 0),
-    lines_error integer NOT NULL DEFAULT 0 CHECK (lines_error >= 0),
-    lines_duplicate integer NOT NULL DEFAULT 0 CHECK (lines_duplicate >= 0)
+    status text NOT NULL CHECK (status IN ('landed', 'complete', 'incomplete', 'failed')),
+    lines_total integer NOT NULL DEFAULT 0 CHECK (lines_total >= 0)
 );

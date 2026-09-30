@@ -9,7 +9,7 @@ CREATE TABLE raw_messages (
     mqtt_dup boolean NULL,
     mqtt_retained boolean NULL,
     payload text NOT NULL,
-    parse_error text NULL,
+    decode_note text NULL,
 
     PRIMARY KEY (id, ts_received),
 
@@ -34,6 +34,65 @@ CREATE TABLE raw_messages (
 
 CREATE INDEX raw_messages_device_ts ON raw_messages (device_id, ts_received DESC);
 CREATE INDEX raw_messages_import ON raw_messages (import_id);
+
+CREATE TABLE raw_processing (
+    raw_id bigint NOT NULL,
+    ts_received timestamptz NOT NULL,
+    processed_at timestamptz NOT NULL DEFAULT now(),
+    processor_version text NOT NULL,
+    result text NOT NULL
+        CHECK (result IN ('ok', 'duplicate', 'conflict', 'error', 'superseded', 'ignored')),
+    error_stage text NULL CHECK (error_stage IN ('json', 'schema', 'mapping', 'db')),
+    error_code text NULL,
+    error text NULL,
+    kind text NULL,
+    schema_version smallint NULL CHECK (schema_version >= 1),
+    device_id device_id_t NULL,
+    source source_t NOT NULL,
+    boot_id integer NULL CHECK (boot_id >= 0),
+    run_id integer NULL CHECK (run_id >= 0),
+    seq integer NULL CHECK (seq >= 0),
+    record_uuid uuid NULL,
+    duplicate_of bigint NULL,
+
+    PRIMARY KEY (raw_id, ts_received)
+) WITH (
+    tsdb.hypertable,
+    tsdb.partition_column = 'ts_received',
+    tsdb.chunk_interval = '1 day',
+    tsdb.columnstore = false
+);
+
+CREATE FUNCTION raw_processing_check_raw() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM raw_messages
+        WHERE id = NEW.raw_id AND ts_received = NEW.ts_received
+    ) THEN
+        RAISE EXCEPTION 'raw_processing: raw_messages (%, %) existiert nicht',
+            NEW.raw_id, NEW.ts_received
+            USING ERRCODE = 'foreign_key_violation';
+    END IF;
+
+    IF NEW.duplicate_of IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM raw_messages WHERE id = NEW.duplicate_of) THEN
+        RAISE EXCEPTION 'raw_processing: duplicate_of % existiert nicht in raw_messages',
+            NEW.duplicate_of
+            USING ERRCODE = 'foreign_key_violation';
+    END IF;
+
+    RETURN NEW;
+END
+$$;
+
+COMMENT ON FUNCTION raw_processing_check_raw() IS
+    'Ersatz für den FK auf raw_messages, den TimescaleDB zwischen Hypertables nicht kennt '
+    '(ADR 0003, B5). Prüft nur die Existenz; die Semantik prüft processing_anomalies.';
+
+CREATE TRIGGER raw_processing_check_raw
+    BEFORE INSERT ON raw_processing
+    FOR EACH ROW EXECUTE FUNCTION raw_processing_check_raw();
 
 CREATE TABLE measurements (
     device_id device_id_t NOT NULL,

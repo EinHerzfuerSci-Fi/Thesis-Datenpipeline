@@ -1,11 +1,11 @@
 # ADR 0001: Architektur der Rohdaten-Datenbank
 
-Stand: 2026-09-29
+Stand: 2026-09-30
 Status: angenommen
 
 Grundlage ist [`docs/architecture.md`](../architecture.md). Dieses Dokument legt die Struktur der Rohdaten-DB (PostgreSQL + TimescaleDB) fest. Es enthält pro Entscheidung die gewählte Variante, die verworfenen Alternativen und die Tradeoffs.
 
-Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Beim Abgleich mit dem Nachrichtenschema (`schemas/v1/`, inzwischen `v2`) wurden einige Punkte dieses Dokuments angepasst; sie sind mit **(angepasst durch ADR 0002)** markiert.
+Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Beim Abgleich mit dem Nachrichtenschema (`schemas/v1/`, inzwischen `v2`) wurden einige Punkte dieses Dokuments angepasst; sie sind mit **(angepasst durch ADR 0002)** markiert. Punkte, die sich durch den Ingest als ELT ([ADR 0003](0003-ingest-elt.md)) ändern, sind mit **(angepasst durch ADR 0003)** markiert.
 
 ## Überblick
 
@@ -15,8 +15,9 @@ Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Be
 | Tabellenaufteilung | eine Tabelle pro Nachrichtentyp |
 | Quellen | MQTT und SD gemeinsam, Spalte `source` |
 | Original-Nachrichten | eigene Hypertable `raw_messages` für MQTT und SD |
+| Ingest | ELT: Ingest-Dienste landen Originale an, `processor` schreibt Daten- und Metatabellen, Verarbeitungsstand in `raw_processing` (ADR 0003) |
 | `seq` | pro Typ: Messwerte pro Messreihe, alle anderen gezählten Typen pro Boot |
-| Status Messreihe | getrennte Felder + Historie `run_events` |
+| Status Messreihe | getrennte Felder + Historie `run_events`; `aborted`/`overdue` per View berechnet (ADR 0003) |
 | Referenzen | Fremdschlüssel auf `runs`, Platzhalter für unbekannte Messreihen |
 | Wertelisten | `text` + `CHECK` |
 | Metadaten | `sessions`, `run_tags`, `annotations` in der Rohdaten-DB, angelegt über MQTT |
@@ -33,6 +34,7 @@ Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Be
 | Tabelle | Art | Inhalt |
 |---|---|---|
 | `raw_messages` | Hypertable (`ts_received`) | jede empfangene Nachricht/Zeile im Original |
+| `raw_processing` | Hypertable (`ts_received`) | Verarbeitungsstand pro Nachricht (ADR 0003) |
 | `measurements` | Hypertable (`ts_device`) | Messzyklus: DHT22, DS18B20 |
 | `tcs_captures` | Hypertable (`ts_device`) | TCS3448, eine Zeile pro Messung |
 | `telemetry` | Hypertable (`ts_device`) | Gesundheits-Snapshot inkl. NTP-Status |
@@ -98,7 +100,7 @@ Jede Messgröße ist eine eigene typisierte Spalte in `measurements`.
 - enthält MQTT-Nachrichten **und** SD-Zeilen
 - speichert **jeden Empfang**, auch QoS-1-Duplikate, damit sich Duplikatraten messen lassen
 - Zeitspalte ist `ts_received`, weil fehlerhafte Nachrichten kein lesbares `ts_device` haben
-- Parse-Fehler als Spalte `parse_error`; eine separate Fehlertabelle entfällt
+- **(angepasst durch ADR 0003)** Keine Spalte `parse_error` mehr: Geparst wird erst in `processor`, das Ergebnis jeder Nachricht steht in `raw_processing`. `raw_messages` hat stattdessen `decode_note`, den Vermerk der Ingest-Dienste über ersetzte oder entfernte ungültige Bytes
 - SD-Zeilen tragen `import_id` → `imports`
 
 ---
@@ -127,7 +129,7 @@ Jede Messgröße ist eine eigene typisierte Spalte in `measurements`.
 **Folgen:**
 - Die Scope-Regel ist im Nachrichtenschema `v2` dokumentiert, damit die Firmware den richtigen Zähler zurücksetzt.
 - `ref_seq` in `alert` zeigt immer auf einen `data`-Datensatz der Messreihe aus `run` und bleibt damit eindeutig.
-- `run` ist ein Zähler im Flash, pro Gerät eindeutig. Ein Neustart beendet eine laufende Messreihe; sie hat dann keinen Ende-Datensatz und wird von der Pipeline auf `aborted` gesetzt. Nach dem Reboot beginnt jede neue Messreihe mit `seq = 0`.
+- `run` ist ein Zähler im Flash, pro Gerät eindeutig. Ein Neustart beendet eine laufende Messreihe; sie hat dann keinen Ende-Datensatz und wird von der Pipeline auf `aborted` gesetzt (**angepasst durch ADR 0003:** nicht gespeichert, sondern von der View `runs_current` berechnet; der neuere Boot ist der Beleg). Nach dem Reboot beginnt jede neue Messreihe mit `seq = 0`.
 
 ---
 
@@ -150,9 +152,11 @@ Jede Statusänderung wird in `run_events` mit Zeitpunkt, altem/neuem Zustand und
 
 **(angepasst durch ADR 0002)** `state` und `end_reason` werden per `CHECK` konsistent gehalten. Eine Messreihe, die auf `aborted` gesetzt wurde und deren Ende später doch ankommt (z. B. per SD-Import), wird auf `finished` korrigiert; `run_events` behält den Zwischenstand.
 
+**(angepasst durch ADR 0003)** `aborted` wird nicht mehr gespeichert: `state` ist nur `running`/`finished`, `end_reason` nur `duration`/`manual`/`error`. Die View `runs_current` berechnet `effective_state`: `aborted`, wenn es vom selben Pico einen neueren Boot oder eine neuere Messreihe gibt, `overdue`, wenn `created_at` + geplante Dauer + 20 min überschritten sind. Ein spätes Ende ist damit einfach `running` → `finished`; Auslöser `timeout` und `manual` in `run_events` entfallen ([ADR 0003, G](0003-ingest-elt.md#g-ende-einer-messreihe-aborted-und-overdue-berechnet)).
+
 ### B2. Fremdschlüssel auf `runs` mit Platzhaltern
 
-Die Datentabellen verweisen per FK auf `runs (device_id, run_id)`. Trifft eine unbekannte `run_id` ein (z. B. der `run`-Start per MQTT verloren), legt der Ingestor eine Platzhalter-Messreihe an; ein späterer Start-Datensatz (etwa von SD) ergänzt sie.
+Die Datentabellen verweisen per FK auf `runs (device_id, run_id)`. Trifft eine unbekannte `run_id` ein (z. B. der `run`-Start per MQTT verloren), legt der Ingestor eine Platzhalter-Messreihe an; ein späterer Start-Datensatz (etwa von SD) ergänzt sie. **(angepasst durch ADR 0003)** Platzhalter legt `processor` an, nicht mehr die Ingest-Dienste.
 
 **(angepasst durch ADR 0002)** Dasselbe Muster gilt für `boots` (bis `info` eintrifft) und `sessions` (bis die `session`-Nachricht eintrifft). Die FKs werden sofort geprüft, nicht `DEFERRABLE`.
 
@@ -177,7 +181,7 @@ Bei `telemetry`, `alerts`, `errors`, `logs` ist `run_id` optional; der FK greift
 
 **Tradeoff:** Die Rohdaten-DB enthält damit auch von Menschen erfasste Daten. Dafür sind FKs und direkte Joins in Grafana möglich. Tags brauchen Disziplin bei der Benennung der Schlüssel.
 
-**Schreibweg:** Die Laptop-CLI legt Sessions und Annotationen **über MQTT** an, der Ingestor schreibt sie.
+**Schreibweg:** Die Laptop-CLI legt Sessions und Annotationen **über MQTT** an, der Ingestor schreibt sie. **(angepasst durch ADR 0003)** Der MQTT-Ingest landet sie in `raw_messages` an, `processor` schreibt sie in die Tabellen.
 
 | Variante | Tradeoff |
 |---|---|
@@ -196,7 +200,7 @@ Gilt für `state`, `end_reason`, `source`, Log-`level`, `ts_quality`, `alert_id`
 
 ### B5. `devices`: automatisch, `last_seen` als View
 
-- Der Ingestor legt einen Pico beim ersten Kontakt an; Hardware-Revision und Notizen werden von Hand nachgetragen.
+- Der Ingestor legt einen Pico beim ersten Kontakt an; Hardware-Revision und Notizen werden von Hand nachgetragen. **(angepasst durch ADR 0003)** Angelegt wird er von `processor`. Hardware-Revision und Notizen stehen in der eigenen Tabelle `device_notes`, damit sie einen Neuaufbau überstehen.
 - `last_seen` ist eine View (`max(ts_received)`), keine Spalte.
 - Der lesbare Name kommt aus `info.sys.device_name` und steht in `boots`. **(angepasst durch ADR 0002)**
 - Firmware-Version und Sensor-Konfiguration gehören zum Boot und stehen in `boots` (aus `info`), nicht in `devices` und nicht in `runs`. **(angepasst durch ADR 0002)**
@@ -210,6 +214,8 @@ Gilt für `state`, `end_reason`, `source`, Log-`level`, `ts_quality`, `alert_id`
 ### B6. `imports`
 
 Eine Zeile pro SD-Datei: Hash, Dateiname, Archivpfad, Zeitpunkt, `device_id`/`run_id`, Status (`complete` / `incomplete` / `failed`), Zeilenzahlen (gesamt, ok, fehlerhaft, Duplikat).
+
+**(angepasst durch ADR 0003)** Der SD-Importer legt die Zeile mit allen Zeilen der Datei in einer Transaktion an (Status `landed` oder `failed`); den Endstatus `complete`/`incomplete` setzt `processor`. Gespeichert wird nur noch `lines_total`, die übrigen Zeilenzahlen und `device_id` kommen per View aus `raw_processing`.
 
 **Keine `import_id` in den Datentabellen**, stattdessen in `raw_messages`.
 
@@ -253,7 +259,7 @@ Die Schätzung beim Ingest ist bewusst einfach: `ts_device = boots.ts_anchor + u
 - Die Auswertung berechnet pro Abschnitt zwischen zwei Synchronisationen den Versatz C (`Wall-Clock = up + C`) und ggf. den Drift und speichert sie versioniert (`analysis_version`) in der Ergebnis-DB. **(angepasst durch ADR 0002)**
   - Das Schema hat keinen eigenen Sync-Typ; die Abschnittsgrenzen liefert `tele.ntp.last_up`, den Drift `tele.ntp.last_corr`. Eine Tabelle `sync_events` entfällt.
   - C wird aus den Datensätzen eingegrenzt: `ts − up ≤ C < ts + 1 − up`.
-- Sie schreibt die Parameter zusätzlich in `clock_corrections` der Rohdaten-DB.
+- Sie schreibt die Parameter zusätzlich in `clock_corrections` der Rohdaten-DB. **(angepasst durch ADR 0003)** Als periodischer Abgleich: fehlende Korrekturen werden nachkopiert, Boots, die es noch nicht gibt, beim nächsten Lauf. Beim Neuaufbau wird `clock_corrections` mitgeleert und so wieder gefüllt.
 - Eine View in der Rohdaten-DB wendet die jeweils neueste Korrektur an (`up + C`, ggf. mit Drift), damit Grafana korrigierte, ms-genaue Zeit anzeigen kann.
 - `ts_device` wird nie überschrieben.
 
@@ -362,6 +368,8 @@ Rollen gelten pro PostgreSQL-Server. Rohdaten- und Ergebnis-DB laufen in getrenn
 | **Nur vorwärts** ✅ | Einfach; Korrekturen sind eine neue Migration, die Historie bleibt nachvollziehbar. Eine bereits angewendete Datei darf sich nie ändern; das Skript bricht bei abweichender Prüfsumme ab. Zurück geht es nur über eine neue Migration oder eine neue DB. |
 | Mit `down`-Dateien | Zurückrollen möglich. Doppelter Aufwand; bei Hypertables mit Daten ohnehin heikel. |
 
+**Ausnahme bis zur ersten echten Messreihe (ADR 0003):** Solange es keine echten Daten gibt, dürfen bestehende Migrationen direkt geändert werden; die lokale DB wird danach neu angelegt. So bleiben die Migrationen lesbar, als wäre der aktuelle Stand von Anfang an geplant gewesen. Ab der ersten echten Messreihe gilt „nur vorwärts“ ohne Ausnahme. Verworfen: die Änderungen durch ADR 0003 als Migration `007` (viel `ALTER`/`REVOKE`/`DROP`, Schema nur aus `001`–`007` zusammen verständlich).
+
 **Hypertables mit der neuen Schreibweise:**
 
 `CREATE TABLE … WITH (tsdb.hypertable, tsdb.partition_column = '…', tsdb.chunk_interval = '1 day', tsdb.columnstore = false)`. `tsdb.chunk_interval` ist in TimescaleDB 2.30 vorhanden (geprüft 2026-09-30); `set_chunk_time_interval()` ist nicht nötig.
@@ -378,7 +386,8 @@ Nach dem Anlegen prüfen: `timescaledb_information.jobs` darf keine Columnstore-
 | Rolle | Rechte |
 |---|---|
 | `migrator` | eigene Rolle, Owner der Datenbank und aller Objekte, DDL; manuelle Korrekturen |
-| `ingestor` | `INSERT` + `SELECT` auf Datentabellen, `raw_messages` und alle Tabellen, deren Zeilen er nur anlegt (`devices`, `run_events`, `device_status`, `annotations`, `commands`, `run_tags`); zusätzlich `UPDATE` auf `boots`, `sessions`, `imports` (Platzhalter auffüllen, Import-Status) und **spaltenweise** auf `runs` (ohne `notes`); `USAGE` auf die Sequenzen. `run_tags`: nur `INSERT` (Historie) |
+| `ingestor` | **(angepasst durch ADR 0003)** MQTT-Ingest und SD-Importer: nur `INSERT` auf `raw_messages` und `imports`, sonst `SELECT`; `USAGE` auf die Sequenzen |
+| `processor` | **neu durch ADR 0003:** `INSERT` + `SELECT` auf Datentabellen und alle Tabellen, deren Zeilen er nur anlegt (`devices`, `run_events`, `device_status`, `annotations`, `commands`, `run_tags`, `raw_processing`); zusätzlich `UPDATE` auf `boots`, `sessions` (Platzhalter auffüllen), `imports` (nur `status`) und **spaltenweise** auf `runs` (ohne `notes`); `USAGE` auf die Sequenzen. `run_tags`: nur `INSERT` (Historie) |
 | `evaluator` | `SELECT` überall; Schreibrecht nur auf `clock_corrections` |
 | `grafana_ro` | nur `SELECT` |
 
@@ -399,13 +408,13 @@ Nach dem Anlegen prüfen: `timescaledb_information.jobs` darf keine Columnstore-
 
 **Ablage der Rechte:** Schreibrechte stehen gesammelt in der Migration `006_grants.sql`, nicht bei den einzelnen Tabellen. Bis sie gelaufen ist, kann nur `migrator` schreiben; da alle Migrationen in einem Lauf angewendet werden, ist das unkritisch.
 
-**Default Privileges** (`ALTER DEFAULT PRIVILEGES FOR ROLE migrator …`) geben spätere Tabellen automatisch an `grafana_ro` und `evaluator` frei; Rechte auf Hypertables gelten auch für deren Chunks.
+**Default Privileges** (`ALTER DEFAULT PRIVILEGES FOR ROLE migrator …`) geben spätere Tabellen automatisch an `grafana_ro` und `evaluator` frei (**angepasst durch ADR 0003:** auch an `processor`); Rechte auf Hypertables gelten auch für deren Chunks.
 
 ---
 
 ## Offene Punkte
 
 - Fortlaufendes `up` in der Firmware sicherstellen (C1). Topics stehen in `schemas/v2/topics.py`. Die Schemaänderungen sind mit `v2` umgesetzt, siehe [ADR 0002](0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2).
-- Umgesetzt in `compose.yaml`: `ingestor` und `sd-importer` melden sich als `ingestor` an, `evaluator` als `evaluator`, Grafana als `grafana_ro`; nur `migrate` nutzt den Superuser
+- Umgesetzt in `compose.yaml`: `ingestor` und `sd-importer` melden sich als `ingestor` an, `evaluator` als `evaluator`, Grafana als `grafana_ro`; nur `migrate` nutzt den Superuser. Dienst `processor` meldet sich als `processor` an (ADR 0003)
 
-[`docs/architecture.md`](../architecture.md) ist an ADR 0001 und ADR 0002 angeglichen.
+[`docs/architecture.md`](../architecture.md) ist an ADR 0001, ADR 0002 und ADR 0003 angeglichen.
