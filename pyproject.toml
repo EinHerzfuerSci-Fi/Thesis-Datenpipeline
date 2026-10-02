@@ -66,6 +66,8 @@ ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004"]
+# Messskripte: Zufallsdaten, docker-Aufrufe, Kennzahlen als Literale.
+"benchmarks/**" = ["S311", "S603", "S607", "TRY003", "PLR2004"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

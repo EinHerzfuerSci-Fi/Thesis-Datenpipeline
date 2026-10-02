@@ -183,7 +183,7 @@ Später kann ein Control-Service mit REST-API und Web-Oberfläche dazukommen. Da
 **MQTT-Ingestor** (`src/pipeline/ingest_mqtt/`)
 
 - Abonniert `thesis/+/#`, dadurch funktionieren neue Picos ohne Konfiguration; das Abo umfasst auch `thesis/all/cmd` und `thesis/laptop/#`. Das Ziel eines Befehls ergibt sich aus dem Topic (`thesis/all/cmd` → alle). Unbekannte Picos legt er beim ersten Kontakt in `devices` an, unbekannte Boots als Platzhalter in `boots`, bis `info` eintrifft.
-- Schreibt gepuffert, etwa einmal pro Sekunde als Batch.
+- Schreibt gepuffert, etwa einmal pro Sekunde als Batch. Varianten und Messungen dazu in [ADR 0003](adr/0003-mqtt-ingest.md) (vorgeschlagen).
 - Trifft eine unbekannte `run_id` ein (z. B. weil der Beginn der Messreihe verloren ging), legt er eine Platzhalter-Messreihe an. Ein späterer Beginn, etwa von der SD-Karte, ergänzt sie. Genauso bei einer unbekannten `session_id`: Platzhalter in `sessions`, bis die `session`-Nachricht eintrifft. Platzhalter, die nach einer Frist noch offen sind, zeigt Grafana an.
 - Schreibt einen `data`-Datensatz in `measurements` und seine TCS3448-Messungen in `tcs_captures`, in derselben Transaktion.
 - Setzt eine Messreihe auf `aborted`, wenn nach geplanter Dauer plus Kulanzzeit weder das Ende der Messreihe noch neue Daten gekommen sind.
@@ -410,6 +410,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 ├── db/results/              bootstrap.sql + migrations/ der Ergebnis-DB, wird ins Image kopiert
 ├── infra/                   mosquitto, grafana, prometheus, chrony, docker
 ├── simulator/               simulierte Picos für Entwicklung und Tests
+├── benchmarks/              Messskripte, z. B. zum MQTT-Ingest (ADR 0003)
 ├── tests/                   unit, integration, fixtures
 ├── notebooks/               Exploration und Diagramme für die Thesis
 └── data/                    lokale Daten, nicht im Git
