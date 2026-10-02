@@ -1,5 +1,19 @@
 name: thesis-datenpipeline
 
+# Docker-Logs mit Rotation, Treiber local (ADR 0004, F): Datenbanken 20 MB × 5,
+# alle übrigen Dienste 10 MB × 3 pro Container.
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-logging-db: &logging-db
+  driver: local
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 # Gemeinsame Umgebung der Pipeline-Services. RAW_DB_USER/RAW_DB_PASSWORD setzt jeder
 # Service selbst: die DB-Rolle, mit der er sich anmeldet (ADR 0001, E2).
 x-pipeline-env: &pipeline-env
@@ -25,6 +39,7 @@ x-pipeline: &pipeline
   image: thesis-datenpipeline:latest
   profiles: [pipeline]
   restart: unless-stopped
+  logging: *logging
   depends_on:
     mosquitto:
       condition: service_healthy
@@ -41,6 +56,7 @@ services:
   mosquitto:
     image: eclipse-mosquitto:2.1.2-alpine
     restart: unless-stopped
+    logging: *logging
     ports:
       - "1883:1883"
     volumes:
@@ -55,6 +71,7 @@ services:
   db-raw:
     image: timescale/timescaledb:2.30.1-pg18
     restart: unless-stopped
+    logging: *logging-db
     environment:
       POSTGRES_DB: ${RAW_DB_NAME:?in .env setzen}
       POSTGRES_USER: ${RAW_DB_USER:?in .env setzen}
@@ -73,6 +90,7 @@ services:
   db-results:
     image: postgres:18
     restart: unless-stopped
+    logging: *logging-db
     environment:
       POSTGRES_DB: ${RESULTS_DB_NAME:?in .env setzen}
       POSTGRES_USER: ${RESULTS_DB_USER:?in .env setzen}
@@ -90,6 +108,7 @@ services:
   grafana:
     image: grafana/grafana-oss:13.0.2
     restart: unless-stopped
+    logging: *logging
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?in .env setzen}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?in .env setzen}
@@ -116,6 +135,7 @@ services:
   prometheus:
     image: prom/prometheus:v3.15.0
     restart: unless-stopped
+    logging: *logging
     ports:
       - "127.0.0.1:9090:9090"
     volumes:

@@ -1,9 +1,9 @@
 # ADR 0003: Ingest als ELT
 
-Stand: 2026-09-30
+Stand: 2026-10-02
 Status: angenommen, mit offenen Punkten (siehe Ende)
 
-Baut auf [ADR 0001](0001-rohdaten-db.md) und [ADR 0002](0002-rohdaten-db-spalten.md) auf und legt fest, wie Nachrichten von MQTT und SD-Karte in die Rohdaten-DB gelangen. Punkte in ADR 0001 und ADR 0002, die sich dadurch ändern, sind dort mit **(angepasst durch ADR 0003)** markiert.
+Baut auf [ADR 0001](0001-rohdaten-db.md) und [ADR 0002](0002-rohdaten-db-spalten.md) auf und legt fest, wie Nachrichten von MQTT und SD-Karte in die Rohdaten-DB gelangen. Punkte in ADR 0001 und ADR 0002, die sich dadurch ändern, sind dort mit **(angepasst durch ADR 0003)** markiert. Ergänzungen aus dem Logging-Konzept ([ADR 0004](0004-logging.md)) sind hier mit **(angepasst durch ADR 0004)** markiert.
 
 ## Überblick
 
@@ -18,6 +18,7 @@ Baut auf [ADR 0001](0001-rohdaten-db.md) und [ADR 0002](0002-rohdaten-db-spalten
 | SD-Import | eine Transaktion pro Datei; den Abschluss macht `processor` |
 | `imports` | Status `landed` → `complete`/`incomplete` (`failed` direkt); Zeilenzahlen außer `lines_total` per View; `device_id` entfällt |
 | Rollen | `ingestor` nur noch `INSERT` auf `raw_messages` und `imports`; neue Rolle `processor` |
+| Parser | `datenspec` v0.3.0 (Pydantic-Modelle, Schema `v2`); `v1` wird nicht gelesen, es gab nie Daten damit |
 | Neuaufbau | reproduzierbar: Pipeline-Zeitstempel aus `ts_received`; handgepflegte Daten in eigenen Tabellen; keine Handänderungen an Projektionen; `clock_corrections` gleicht `evaluator` wieder ab |
 | Ende einer Messreihe | `runs.state` nur `running`/`finished`; `aborted` (Beleg) und `overdue` (Frist + 20 min) berechnet eine View |
 | Migrationen | `001`–`006` werden direkt geändert, erlaubt bis zur ersten echten Messreihe (ADR 0001, E1) |
@@ -81,7 +82,7 @@ Vorübergehende Fehler (z. B. DB-Verbindung weg) erzeugen **keine** Zeile; die N
 | `processor_version` | `text NOT NULL` | Version von `processor` inkl. Git-Commit; nur zur Information |
 | `result` | `text NOT NULL`, `CHECK` | siehe [C1](#c1-result) |
 | `error_stage` | `text NULL`, `CHECK` | siehe [C2](#c2-error_stage) |
-| `error_code` | `text NULL` | maschinenlesbar: Pydantic-Fehlertyp, SQLSTATE oder Constraint-Name (z. B. `runs_end_after_start`) |
+| `error_code` | `text NULL` | maschinenlesbar: Pydantic-Fehlertyp, SQLSTATE oder Constraint-Name (z. B. `runs_end_after_start`); bei einer unerwarteten Ausnahme die voll qualifizierte Ausnahmeklasse, z. B. `builtins.KeyError` (**angepasst durch ADR 0004**) |
 | `error` | `text NULL` | lesbare Meldung |
 | `kind` | `text NULL` | `k` der Nachricht; `NULL`, wenn sie nicht so weit lesbar war. `raw_messages` hat keine Spalte dafür |
 | `schema_version` | `smallint NULL` | `v` |
@@ -128,7 +129,7 @@ Hypertable auf `ts_received`, Chunk-Intervall 1 Tag wie `raw_messages`, `tsdb.co
 ### B5. Bezug auf `raw_messages`: Trigger + Prüf-Views
 
 - **Trigger** (`BEFORE INSERT` auf `raw_processing`): prüft nur die Existenz von `raw_messages (id, ts_received)` und, falls gesetzt, von `duplicate_of` (nur über `id`, ein Lookup pro Chunk; Duplikate sind selten). Die Funktion gehört `migrator` und läuft mit den Rechten des Aufrufers; `processor` braucht dafür `SELECT` auf `raw_messages`.
-- **Ein Trigger-Fehler ist ein Bug, keine Giftnachricht:** `processor` kann ihn nirgends vermerken und hält an (Alarm), statt die Nachricht zu überspringen.
+- **Ein Trigger-Fehler ist ein Bug, keine Giftnachricht:** `processor` kann ihn nirgends vermerken und hält an (Alarm), statt die Nachricht zu überspringen. Im Log ist das CRITICAL (**angepasst durch ADR 0004**).
 - **Prüf-Views** decken ab, was der Trigger nicht kann:
   - unverarbeitete Nachrichten mit Alter (die Richtung Original → Stand kann kein Constraint erzwingen),
   - Stand-Zeilen ohne Original (falls der Trigger umgangen wurde),
@@ -176,6 +177,8 @@ Löschen in `raw_messages` ist bereits über die Rechte ausgeschlossen (nur `mig
 | `db` | Schreiben: `CHECK`, FK, Unique-Verletzung außerhalb der Duplikatlogik |
 
 Verworfen: `network` (vorübergehende Fehler erzeugen keine Zeile, siehe B1; Empfangsfehler der Ingest-Dienste gehören in deren Prometheus-Metriken) und `decode` (siehe C3).
+
+**(angepasst durch ADR 0004)** Eine **unerwartete Ausnahme im eigenen Code** (Bug, z. B. `KeyError` im Mapping) zählt als deterministischer Fehler: `result = error`, `error_stage` = Stufe, in der sie auftrat, `error_code` = voll qualifizierte Ausnahmeklasse, dazu ERROR mit Stacktrace im Log. Die Verarbeitung läuft weiter; nach dem Fix bringt ein Neuaufbau die Daten in Ordnung ([ADR 0004, A2](0004-logging.md#a2-unerwartete-ausnahmen-im-eigenen-code)). Fehler einzelner Nachrichten erscheinen sonst nicht im Log, nur in `raw_processing` und den Metriken (ADR 0004, A1).
 
 ### C3. Ungültige Bytes: `raw_messages.decode_note`
 
@@ -237,7 +240,7 @@ Erst danach startet die zweite Auswertung (`architecture.md` §4.5); sie sieht n
 | Rolle | Rechte |
 |---|---|
 | `migrator` | unverändert; zusätzlich Neuaufbau (siehe F) und Pflege von `device_notes`, `run_notes` (F1) |
-| `ingestor` (MQTT-Ingest und SD-Importer gemeinsam) | `INSERT` auf `raw_messages` und `imports`; sonst nur `SELECT` |
+| `ingestor` (MQTT-Ingest und SD-Importer gemeinsam) | `INSERT` auf `raw_messages` und `imports`; sonst nur `SELECT`. **(angepasst durch ADR 0004)** Zusätzlich `INSERT` auf `ingest_events` |
 | `processor` (neu) | alle bisherigen Schreibrechte von `ingestor` auf Daten- und Metatabellen (inkl. spaltenweisem `UPDATE` auf `boots`, `sessions`, `runs`); `INSERT` auf `raw_processing`; `UPDATE (status)` auf `imports`; `USAGE` auf die Sequenzen |
 | `evaluator`, `grafana_ro` | unverändert |
 
@@ -261,7 +264,7 @@ Danach verarbeitet `processor` alle Nachrichten neu, und `evaluator` kopiert die
 
 **Ziel:** Ein Neuaufbau ergibt dieselben Tabellen wie der Live-Betrieb, abgesehen von Änderungen am Code von `processor`. Dafür darf nichts in den Projektionen von der Uhr zur Verarbeitungszeit oder von Handarbeit abhängen.
 
-**Nicht betroffen:** `annotations`, `run_tags` und `sessions` kommen per MQTT und stehen in `raw_messages`, sie entstehen neu. Die Ergebnis-DB verweist über natürliche Schlüssel (`device_id`, `run_id`, `boot_id` vom Pico), die sich nicht ändern.
+**Nicht betroffen:** `annotations`, `run_tags` und `sessions` kommen per MQTT und stehen in `raw_messages`, sie entstehen neu. `ingest_events` sind Originaldaten des MQTT-Ingests wie `raw_messages` und werden nicht geleert (**angepasst durch ADR 0004**). Die Ergebnis-DB verweist über natürliche Schlüssel (`device_id`, `run_id`, `boot_id` vom Pico), die sich nicht ändern.
 
 ### F1. Handgepflegte Daten in eigenen Tabellen
 
@@ -339,7 +342,6 @@ Vorrang in dieser Reihenfolge. Kommt das Ende später doch noch an, zeigt die Vi
 
 ## Offene Punkte
 
-- **Parser:** `datenspec` v0.2.0 enthält Schema v2 (inkl. Laptop-Nachrichten, `MIN_SCHEMA_VERSION = 2`); der Pin in `pyproject.toml` steht noch auf v0.1.0 (Schema v1). Es gibt noch keine Daten, also auch keine v1-SD-Karten; ob `architecture.md` §3 („Der Parser muss alle Versionen lesen können“) auf „ab v2“ eingeschränkt wird, ist offen.
 - **`processor`:** Bündelung (Transaktion pro Nachricht oder Batch), Reihenfolge der Verarbeitung, Erkennung von `conflict` (Vergleich der geparsten Modelle statt des Payload-Texts), Indizes für die Suche nach der ersten Kopie (voraussichtlich partiell je Schlüsselform).
 - **Weitere Konsistenzregeln** in `raw_processing`, z. B. `(result = 'error') = (error_stage IS NOT NULL)` und `duplicate_of` genau bei `duplicate`/`conflict`.
 - **Auswertung:** Wie sie den „aktuellen Datenstand“ einer Messreihe feststellt, damit ein Neuaufbau oder ein spätes Ende eine erneute Auswertung auslöst (Entwurf der Ergebnis-DB).

@@ -1,6 +1,6 @@
 # Architektur der Datenpipeline
 
-Stand: 2026-09-30
+Stand: 2026-10-02
 
 ## 1. Ziel und Umfang
 
@@ -59,7 +59,7 @@ flowchart LR
 
 ## 3. Datenmodell der Nachrichten
 
-Die verbindliche Definition steht in [`schemas/v2/`](../schemas/v2/), erzeugt aus Pydantic-Modellen im Firmware-Repo. Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
+Die verbindliche Definition sind die Pydantic-Modelle im Paket `datenspec` aus dem Schema-Repo (gepinnt auf v0.3.0); [`schemas/v3/`](../schemas/v3/) ist die daraus erzeugte JSON-Kopie. Der Ordnername folgt dem Stand der Spec, die Nachrichten tragen weiter Schema-Version `v` = 2 (v0.3.0 hat `v2` direkt geändert, weil es noch keine Daten gab). Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
 
 ### Header jedes Pico-Datensatzes
 
@@ -97,21 +97,21 @@ Eingesetzt wird der Raspberry Pi Pico 2. `ts` wird in ganzen Sekunden übertrage
 | `k` | Inhalt | Schlüssel | Tabelle |
 |---|---|---|---|
 | `cmd` | `act: start` (`dur`, `session`) bzw. `act: stop` (`run`) | `id` (UUID) | `commands` |
-| `session` | Session mit Titel (`desc`, `setup`, `by` werden nicht gespeichert) | `id` (UUID) | `sessions` |
+| `session` | Session mit Titel und Art (`variety`) | `id` (UUID) | `sessions` |
 | `annotation` | zeitgestempelte Notiz zu Pico, Messreihe oder Session | `id` (UUID) | `annotations` |
-| `tag` | Key/Value-Tag zu einer Messreihe; `value = null` löscht. **Noch nicht im Schema.** | `id` (UUID) | `run_tags` |
+| `tag` | Key/Value-Tag zu einer Messreihe; `value = null` löscht | `id` (UUID) | `run_tags` |
 
 Einen eigenen Sync-Typ gibt es nicht; die letzte Synchronisation steht in `tele.ntp`.
 
 `seq` zählt **pro Typ**, damit sich Verluste je Typ direkt erkennen lassen und Typen mit nur einem Übertragungsweg keine Scheinlücken erzeugen. Messwerte gibt es nur in Messreihen und zählen daher pro Messreihe ab 0, alle anderen Typen pro Boot. Unique-Key laut Schema: `(dev, run, seq)` für `data`, `(dev, boot, k, seq)` sonst. `run_end.n_data` nennt die Anzahl der `data`-Datensätze; ihre `seq` laufen von 0 bis `n_data − 1`. Ein Neustart beendet eine laufende Messreihe.
 
-Ändert sich das Format brechend, entsteht eine neue Schema-Version. Die Änderungen `v1` → `v2` stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2). Der Parser muss alle Versionen lesen können, damit ältere SD-Karten importierbar bleiben.
+Ändert sich das Format brechend, entsteht eine neue Schema-Version. Die Änderungen `v1` → `v2` stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2). Mit `v1` wurden nie Daten erzeugt; der Parser liest nur `v2` (`MIN_SCHEMA_VERSION = 2`). Sobald es echte Daten gibt, muss er jede Version lesen können, in der Daten vorliegen, damit ältere SD-Karten importierbar bleiben.
 
 ## 4. Komponenten
 
 ### 4.1 MQTT-Broker (Mosquitto)
 
-Die Topics sind in [`schemas/v2/topics.py`](../schemas/v2/topics.py) definiert (eine Quelle für die Konstanten der Firmware und die AsyncAPI-Beschreibung). Alle mit QoS 1.
+Die Topics sind in `datenspec.topics` (`TOPICS`) definiert (eine Quelle für die Konstanten der Firmware und die AsyncAPI-Beschreibung). Alle mit QoS 1.
 
 | Topic | Payload (`k`) | Sender → Empfänger | Retained |
 |---|---|---|---|
@@ -128,7 +128,7 @@ Die Topics sind in [`schemas/v2/topics.py`](../schemas/v2/topics.py) definiert (
 | `thesis/<device_id>/cmd/ack` | `ack` | Pico → Pipeline | nein |
 | `thesis/laptop/session` | `session` | Laptop → Pipeline | nein |
 | `thesis/laptop/annotation` | `annotation` | Laptop → Pipeline | nein |
-| `thesis/laptop/tag` (vorgeschlagen, noch nicht in `topics.py`) | `tag` | Laptop → Pipeline | nein |
+| `thesis/laptop/tag` | `tag` | Laptop → Pipeline | nein |
 
 `all` und `laptop` können nicht mit einer `device_id` kollidieren, weil diese aus 16 Hex-Zeichen besteht.
 
@@ -189,6 +189,7 @@ Der Ingest folgt ELT ([ADR 0003](adr/0003-ingest-elt.md)): Die Ingest-Dienste si
 
 - Abonniert `thesis/+/#`, dadurch funktionieren neue Picos ohne Konfiguration; das Abo umfasst auch `thesis/all/cmd` und `thesis/laptop/#`.
 - Schreibt jede empfangene Nachricht unverändert in `raw_messages`, mit `topic`, `source = mqtt`, `ts_received`, `mqtt_dup`, `mqtt_retained` und ggf. `decode_note`.
+- **(angepasst durch ADR 0004)** Schreibt eigene Ereignisse in `ingest_events`: Start und Stopp des Prozesses, Verbindung zum Broker hergestellt (mit `session_present`) bzw. getrennt. Die View `ingest_connections` berechnet daraus die Verbindungsintervalle, inklusive Abstürzen und verlorener Ereignisse ([ADR 0004, G2](adr/0004-logging.md#g2-ingest_events)).
 - Nebenläufigkeit, Bündelung und Bestätigung beim Broker sind noch offen (ADR 0003).
 
 **SD-Importer** (`src/pipeline/sd_import/`)
@@ -196,7 +197,7 @@ Der Ingest folgt ELT ([ADR 0003](adr/0003-ingest-elt.md)): Die Ingest-Dienste si
 - Aufruf per CLI oder über einen überwachten Ordner (`data/sd_inbox/`).
 - Berechnet einen Hash der Datei. Dieselbe Datei wird nicht zweimal importiert.
 - Legt die Originaldatei im Archiv ab (`data/archive/`).
-- Schreibt die `imports`-Zeile (Status `landed`) und alle Zeilen der Datei in `raw_messages` (`source = sd`, `import_id`, `line_no`) in **einer** Transaktion. Ein Absturz hinterlässt nichts, ein neuer Versuch klappt. Nur eine Datei, die sich gar nicht lesen lässt, bekommt `failed`.
+- Schreibt die `imports`-Zeile (Status `landed`) und alle Zeilen der Datei in `raw_messages` (`source = sd`, `import_id`, `line_no`) in **einer** Transaktion. Ein Absturz hinterlässt nichts, ein neuer Versuch klappt. Nur eine Datei, die sich gar nicht lesen lässt, bekommt `failed`, mit dem Grund in `imports.error` (**angepasst durch ADR 0004**).
 - Ungültige Bytes (z. B. Nullbytes am Ende nach einem Stromausfall) werden ersetzt bzw. entfernt und in `decode_note` vermerkt.
 
 **Verarbeitung** (`processor`, `src/pipeline/processing/`)
@@ -209,7 +210,7 @@ Der Ingest folgt ELT ([ADR 0003](adr/0003-ingest-elt.md)): Die Ingest-Dienste si
 - Speichert nur, was aus Nachrichten folgt: `runs.state` ist `running` oder `finished`. Ob eine Messreihe ohne empfangenes Ende in Wahrheit beendet ist, berechnet die View `runs_current` (§5); einen Timeout-Job gibt es nicht.
 - Setzt Pipeline-Zeitstempel (`first_seen`, `created_at`, `run_events.ts`) auf `ts_received` der auslösenden Nachricht, damit ein Neuaufbau dieselben Tabellen ergibt. Handgepflegte Daten liegen in eigenen Tabellen (`device_notes`, `run_notes`), die ein Neuaufbau nicht anfasst; Tabellen von `processor` werden nie von Hand geändert ([ADR 0003, F](adr/0003-ingest-elt.md#f-neuaufbau)).
 - Schließt SD-Importe ab: Hat jede Zeile eines `landed`-Imports eine Stand-Zeile, setzt sie den Endstatus (`complete`, wenn der Ende-Datensatz vorhanden und die letzte Zeile nicht abgeschnitten ist, sonst `incomplete`), `sd_imported_at` der Messreihe und das Ereignis `sd_import` in `run_events`.
-- Fehlerhafte Nachrichten halten die Verarbeitung nicht an: Deterministische Fehler bekommen `result = error`. Vorübergehende Fehler (z. B. DB-Verbindung weg) erzeugen keine Stand-Zeile, die Nachricht wird wiederholt.
+- Fehlerhafte Nachrichten halten die Verarbeitung nicht an: Deterministische Fehler bekommen `result = error`; das gilt auch für unerwartete Ausnahmen im eigenen Code, mit der voll qualifizierten Ausnahmeklasse als `error_code` und dem Stacktrace im Log (**angepasst durch ADR 0004**, [A2](adr/0004-logging.md#a2-unerwartete-ausnahmen-im-eigenen-code)). Vorübergehende Fehler (z. B. DB-Verbindung weg) erzeugen keine Stand-Zeile, die Nachricht wird wiederholt.
 - **Duplikate:** Gleicher Schlüssel aus derselben `source` ergibt `duplicate` (gleicher Inhalt) bzw. `conflict` (anderer Inhalt); der Datensatz wird nicht erneut geschrieben. Ein Datensatz, der bereits per MQTT vorliegt, ist in der SD-Kopie **kein** Duplikat: MQTT- und SD-Kopie werden bewusst nebeneinander gespeichert. Die zweite Quelle von `run` und `info` bekommt `superseded`.
 - Unique-Keys pro Tabelle machen die Verarbeitung idempotent:
   - `measurements`: `(device_id, run_id, seq, source, ts_device)`
@@ -295,7 +296,7 @@ Eine abgebrochene Messreihe wird trotzdem ausgewertet, ist aber als solche geken
 |---|---|---|---|
 | **Technik** | PostgreSQL + TimescaleDB | reines PostgreSQL | Parquet-Dateien |
 | **Inhalt** | siehe Tabelle unten | `evaluations`, `run_results`, `source_comparison`, Zeitkorrekturmodelle | Rohdaten und Ergebnisse je Messreihe |
-| **Schreiber** | MQTT-Ingestor und SD-Importer (nur `raw_messages`, `imports`), Verarbeitung (alles andere); Auswertung nur `clock_corrections` | Auswertungs-Service | Auswertungs-Service |
+| **Schreiber** | MQTT-Ingestor und SD-Importer (nur `raw_messages`, `imports`, `ingest_events`), Verarbeitung (alles andere); Auswertung nur `clock_corrections` | Auswertungs-Service | Auswertungs-Service |
 | **Besonderheit** | Unveränderlichkeit über Rollenrechte erzwungen, vorerst keine Kompression | Verweise nur über IDs, `JSONB` für flexible Kennwerte | fester Datenstand für Notebooks und Abgabe |
 
 ### Tabellen der Rohdaten-DB
@@ -322,7 +323,8 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | `sessions` | normal | gemeinsam gestartete Messreihen mit Titel |
 | `run_tags` | normal | Historie der Key/Value-Tags pro Messreihe (aus `tag`), aktueller Stand per View |
 | `annotations` | normal | zeitgestempelte Notizen, in Grafana als Markierungen |
-| `imports` | normal | importierte SD-Dateien mit Hash, Status, Zeilenzahl; weitere Zahlen per View |
+| `imports` | normal | importierte SD-Dateien mit Hash, Status, Zeilenzahl, Grund bei `failed` (`error`, ADR 0004); weitere Zahlen per View |
+| `ingest_events` | normal | Start/Stopp und Verbindungen des MQTT-Ingestors zum Broker; Originaldaten, beim Neuaufbau nicht geleert ([ADR 0004](adr/0004-logging.md#g2-ingest_events)) |
 | `clock_corrections` | normal | Kopie der Zeitkorrektur-Parameter aus der Ergebnis-DB |
 
 - MQTT- und SD-Daten liegen in denselben Tabellen, unterschieden durch `source`.
@@ -354,12 +356,14 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 - **Pico-Telemetrie** kommt per MQTT und liegt in der Rohdaten-DB.
 - **Pipeline-Telemetrie** (Nachrichten pro Sekunde, Parse-Fehler, Import- und Auswertungsdauer) stellen die Services als Prometheus-Metriken bereit.
 
+**Logs der Pipeline-Dienste** (**angepasst durch ADR 0004**, [ADR 0004](adr/0004-logging.md)): Die Dienste loggen JSON pro Zeile auf stdout, Docker rotiert (Treiber `local`). In Grafana erscheint nur die Anzahl der Meldungen je Level (Prometheus-Zähler `log_messages_total{level}`), den Text liest man per `docker logs`. Fehler einzelner Nachrichten stehen nur in `raw_processing`, nicht im Log. Kein Tracing; Kennungen wie `raw_id` und `import_id` stehen in jeder betroffenen Log-Zeile. Loki lässt sich später ohne Codeänderung ergänzen (Alloy über die Docker-API).
+
 **Dashboards:**
 
 1. Flottenübersicht: alle Picos, online/offline (`device_status`), Akku, RSSI, letzte Nachricht, offene Platzhalter
 2. Messreihe live, filterbar nach `device_id` und `run_id`
 3. Auswertung: Ergebnisse pro Messreihe, Vergleich MQTT ↔ SD
-4. Pipeline-Gesundheit: Durchsatz, Fehler, Latenzen
+4. Pipeline-Gesundheit: Durchsatz, Fehler, Latenzen, Log-Meldungen je Level, Verbindungen des Ingestors (`ingest_connections`)
 5. Zeitsynchronisation: Drift pro Pico aus `tele.ntp.last_corr`
 
 **Annotationen:** Die Tabelle `annotations` wird per SQL-Abfrage als Markierung in Zeitreihen-Diagrammen angezeigt. Die korrigierte Zeit ist über die View mit `clock_corrections` abrufbar.
@@ -372,6 +376,7 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | Pico offline | Broker (Last Will) bzw. Pipeline | `device_status` = `offline` (sofort); zusätzlich ausbleibende Daten in `telemetry` („No data“), falls die Verbindung hängt, ohne dass der Broker sie trennt |
 | Datenlücken in einer laufenden Messreihe | Pipeline | Lücken in `measurements.seq` |
 | Messreihe ohne empfangenes Ende | Pipeline | `runs_current.effective_state` = `overdue` bzw. `aborted` |
+| Fehler in einem Pipeline-Dienst (**ADR 0004**) | Pipeline-Dienste | Zuwachs von `log_messages_total` mit `level` = `ERROR` bzw. `CRITICAL` |
 
 ## 8. Betrieb
 
@@ -394,6 +399,8 @@ Der gesamte Stack läuft mit Docker Compose:
 - chrony läuft direkt auf dem Host.
 - Grafana-Dashboards und Datasources werden per Provisioning aus dem Repo geladen.
 - Zugangsdaten stehen in `.env` (nicht im Git), eine Vorlage in `.env.example`.
+- **(angepasst durch ADR 0004)** Konfiguration in drei Teilen: Einstellungen der Pipeline (u. a. `LOG_LEVEL`, `LOG_LEVEL_LIBS`) als Konstanten in `src/pipeline/common/config_pipeline.py` (Änderung erfordert einen neuen Build); Netzwerk (alle Hosts und Ports, `METRICS_PORT`) und DB-Zugangsdaten getrennt als Umgebungsvariablen ([ADR 0004, E2](adr/0004-logging.md#e2-konfiguration)).
+- **(angepasst durch ADR 0004)** Alle Dienste loggen über den Docker-Treiber `local` mit Rotation: Datenbanken 20 MB × 5, übrige Dienste 10 MB × 3 ([ADR 0004, F](adr/0004-logging.md#f-rotation-der-docker-logs)).
 
 ### Migrationen
 
@@ -411,7 +418,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 | Rolle | Rechte |
 |---|---|
 | `migrator` | eigene Rolle, Owner der Datenbank und aller Objekte, DDL, Neuaufbau, Pflege von `device_notes` und `run_notes`; keine Handänderungen an Tabellen von `processor` |
-| `ingestor` | MQTT-Ingestor und SD-Importer: nur `INSERT` auf `raw_messages` und `imports` |
+| `ingestor` | MQTT-Ingestor und SD-Importer: nur `INSERT` auf `raw_messages`, `imports` und `ingest_events` (ADR 0004) |
 | `processor` | Verarbeitung: `INSERT` + `SELECT` auf die Daten- und Metatabellen und `raw_processing`; `UPDATE` nur, wo sie Zeilen nachträglich ergänzt (`boots`, `sessions`, spaltenweise `runs`, `imports.status`) |
 | `evaluator` | `SELECT` überall, Schreibrecht nur auf `clock_corrections` |
 | `grafana_ro` | nur `SELECT` |
@@ -420,9 +427,9 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 
 ```
 ├── docs/                    Architektur, ADRs, Diagramme
-├── schemas/v1/, v2/         Nachrichtenschema (Vertrag Pico ↔ Pipeline), erzeugt im Schema-Repo
+├── schemas/v3/             JSON-Kopie des Nachrichtenschemas (Vertrag Pico ↔ Pipeline, v = 2), erzeugt im Schema-Repo
 ├── src/pipeline/
-│   ├── common/              Modelle, DB-Zugriff, Konfiguration, Metriken
+│   ├── common/              Modelle, DB-Zugriff, Konfiguration (config_pipeline.py), Logging, Metriken
 │   ├── migrate/             Migrationsskript (Bootstrap + SQL-Migrationen)
 │   ├── ingest_mqtt/         MQTT-Ingestor
 │   ├── sd_import/           SD-Importer
@@ -441,6 +448,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 ## 10. Offene Punkte
 
 - Offene Punkte des Ingests: siehe [ADR 0003](adr/0003-ingest-elt.md#offene-punkte)
+- Offene Punkte des Loggings: siehe [ADR 0004](adr/0004-logging.md#offene-punkte)
 - Datenbankschema der Ergebnis-DB ausarbeiten, inkl. Umrechnung der TCS3448-Rohcounts
 - Rollen der Ergebnis-DB festlegen; bis dahin melden sich Dienste und Grafana dort als Superuser an
 - Integrationstest für `pipeline.migrate`

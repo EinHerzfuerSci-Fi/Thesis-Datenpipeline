@@ -33,6 +33,9 @@ CREATE TABLE boots (
     led_nir_peak_nm smallint NULL CHECK (led_nir_peak_nm > 0),
     led_blue_peak_nm smallint NULL CHECK (led_blue_peak_nm > 0),
     led_vis_peak_nm smallint NULL CHECK (led_vis_peak_nm IS NULL),
+    led_nir_pin smallint NULL CHECK (led_nir_pin >= 0),
+    led_blue_pin smallint NULL CHECK (led_blue_pin >= 0),
+    led_vis_pin smallint NULL CHECK (led_vis_pin >= 0),
 
     capture_sequence text[] NULL
         CONSTRAINT boots_capture_sequence_values
@@ -204,5 +207,20 @@ CREATE TABLE imports (
     archive_path text NOT NULL,
     imported_at timestamptz NOT NULL DEFAULT now(),
     status text NOT NULL CHECK (status IN ('landed', 'complete', 'incomplete', 'failed')),
-    lines_total integer NOT NULL DEFAULT 0 CHECK (lines_total >= 0)
+    lines_total integer NOT NULL DEFAULT 0 CHECK (lines_total >= 0),
+    error text NULL,
+
+    CONSTRAINT imports_error_when_failed CHECK ((status = 'failed') = (error IS NOT NULL))
+);
+
+CREATE TABLE ingest_events (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    ts timestamptz NOT NULL DEFAULT now(),
+    ingest_run_id uuid NOT NULL,
+    event text NOT NULL CHECK (event IN ('start', 'stop', 'connected', 'disconnected')),
+    reason text NULL,
+    session_present boolean NULL,
+
+    CONSTRAINT ingest_events_session_present_when_connected
+        CHECK ((event = 'connected') = (session_present IS NOT NULL))
 );

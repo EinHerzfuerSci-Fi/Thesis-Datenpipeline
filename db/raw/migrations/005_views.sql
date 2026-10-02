@@ -281,3 +281,36 @@ LEFT JOIN LATERAL (
     LEFT JOIN raw_processing p ON p.raw_id = m.id AND p.ts_received = m.ts_received
     WHERE m.import_id = i.import_id
 ) c ON true;
+
+
+CREATE VIEW ingest_connections AS
+WITH ordered AS (
+    SELECT
+        e.*,
+        lead(e.event) OVER w AS next_event,
+        lead(e.ts) OVER w AS next_ts
+    FROM ingest_events e
+    WINDOW w AS (ORDER BY e.ts, e.id)
+)
+SELECT
+    o.ingest_run_id,
+    o.ts AS connected_from,
+    o.session_present,
+    CASE WHEN o.next_event = 'disconnected' THEN o.next_ts END AS connected_until,
+    CASE o.next_event
+        WHEN 'disconnected' THEN 'disconnected'
+        WHEN 'start' THEN 'crash'
+        WHEN 'connected' THEN 'lost'
+        WHEN 'stop' THEN 'lost'
+    END AS end_kind,
+    CASE WHEN o.next_event IN ('start', 'connected', 'stop') THEN o.next_ts END AS end_before,
+    last_msg.ts_received AS end_after
+FROM ordered o
+LEFT JOIN LATERAL (
+    SELECT max(m.ts_received) AS ts_received
+    FROM raw_messages m
+    WHERE m.source = 'mqtt'
+      AND m.ts_received >= o.ts
+      AND m.ts_received < o.next_ts
+) last_msg ON o.next_event IN ('start', 'connected', 'stop')
+WHERE o.event = 'connected';

@@ -1,11 +1,13 @@
 # ADR 0002: Spalten der Rohdaten-Datenbank
 
-Stand: 2026-09-30
+Stand: 2026-10-02
 Status: angenommen
 
-Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen der Rohdaten-DB fest. Grundlage ist das Nachrichtenschema [`schemas/v2/`](../../schemas/v2/). Die Änderungen gegenüber `v1`, die für diese Entscheidungen nötig waren, stehen im Abschnitt [Schemaänderungen v1 → v2](#schemaänderungen-v1--v2).
+Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen der Rohdaten-DB fest. Grundlage ist das Nachrichtenschema `v2` (`datenspec` v0.3.0, JSON-Kopie in [`schemas/v3/`](../../schemas/v3/)). Die Änderungen gegenüber `v1`, die für diese Entscheidungen nötig waren, stehen im Abschnitt [Schemaänderungen v1 → v2](#schemaänderungen-v1--v2).
 
 **(angepasst durch ADR 0003)** Der Ingest ist ELT ([ADR 0003](0003-ingest-elt.md)): Die Ingest-Dienste (MQTT-Ingest, SD-Importer) schreiben nur `raw_messages` und `imports`; alle übrigen Tabellen schreibt `processor`. Wo dieses Dokument vom „Ingestor“ spricht, ist für alles außer dem Anlanden `processor` gemeint.
+
+**(angepasst durch ADR 0004)** Das Logging-Konzept ([ADR 0004](0004-logging.md)) ergänzt `imports.error` und die Tabelle `ingest_events` (Ereignisse des MQTT-Ingests) samt View `ingest_connections`.
 
 ## Überblick
 
@@ -28,9 +30,10 @@ Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen
 | `runs` | `run` (`ev: start/end`) | normal | festgelegt |
 | `run_events` | – | normal | festgelegt |
 | `sessions` | `session` | normal | festgelegt |
-| `run_tags` | `tag` (vom Laptop, noch nicht im Schema) | normal | festgelegt |
+| `run_tags` | `tag` (vom Laptop) | normal | festgelegt |
 | `annotations` | `annotation` | normal | festgelegt |
 | `imports` | – | normal | festgelegt |
+| `ingest_events` | – (MQTT-Ingest selbst) | normal | festgelegt in [ADR 0004, G2](0004-logging.md#g2-ingest_events) |
 | `clock_corrections` | – | normal | festgelegt |
 
 `sync_events` aus ADR 0001 entfällt. Die Synchronisationsdaten kommen aus `tele.ntp` (siehe [Zeit](#zeit)).
@@ -331,6 +334,7 @@ Konfiguration eines Boots aus `info`. Kommt einmal pro Boot, retained, und nach 
 | `led_nir_peak_nm` | `smallint`, nullable | `leds[id=nir].peak_nm` |
 | `led_blue_peak_nm` | `smallint`, nullable | `leds[id=blue].peak_nm` |
 | `led_vis_peak_nm` | `smallint`, nullable | `leds[id=vis].peak_nm`, immer `NULL` |
+| `led_nir_pin`, `led_blue_pin`, `led_vis_pin` | `smallint`, nullable, `CHECK (>= 0)` | `leds[id=…].pin`, GPIO-Nummer |
 | `capture_sequence` | `text[]`, nullable | `capture.sequence` |
 | `capture_settle_ms`, `capture_on_ms` | `integer`, nullable | `capture.*` |
 | `pio_hz` | `integer`, nullable | `pio.hz` |
@@ -348,7 +352,7 @@ Die `info`-Spalten sind nullable, weil `processor` (**angepasst durch ADR 0003**
 |---|---|
 | Eigene Tabelle `boots`, `runs` verweist darauf | `info`-Felder in jede Messreihe kopieren: redundant, und Boot-Daten ohne Messreihe hätten keinen Platz |
 | LEDs als feste Spalten, Reihenfolge als `text[]` (die LED-IDs sind fest) | Untertabelle `boot_leds`: flexibler, aber ein Join mehr. `jsonb`: nicht typisiert. |
-| GPIO-Pins der LEDs (`leds[].pin`) nicht als Spalten: Sie stehen in der Firmware-Konfiguration und sind für die Auswertung ohne Bedeutung; das Original bleibt in `raw_messages` | Spalten `led_*_pin`: vollständiges Abbild von `info`, aber Daten ohne Nutzen in der Auswertung |
+| GPIO-Pins der LEDs als Spalten `led_*_pin` (geändert 2026-09-30): vollständiges Abbild von `info`; welche Verdrahtung ein Boot hatte, ist direkt abfragbar | Pins nicht speichern, nur im Original in `raw_messages` (ursprüngliche Entscheidung); `info.leds[].pin` aus dem Schema entfernen |
 | ROM-ID des DS18B20 in `info`/`boots` | ROM-ID in jeder Messwertzeile: bei genau einem Sensor redundant |
 
 ### `runs`
@@ -431,7 +435,7 @@ Aus `k = session` (vom Laptop, ohne Pico-Header).
 | `session_id` | `uuid` PK | `id`, von der CLI erzeugt |
 | `is_placeholder` | `boolean` | `true`, solange die `session`-Nachricht fehlt |
 | `title` | `text`, nullable | `title` |
-| `variety` | `text`, nullable, `CHECK (variety in ('normal','calibration','functional','flowrate'))` | `variety` (**noch nicht im Schema**): Art der Session |
+| `variety` | `text`, nullable, `CHECK (variety in ('normal','calibration','functional','flowrate'))` | `variety`: Art der Session |
 | `created_at` | `timestamptz`, nullable | `ts`, Zeit auf dem Laptop |
 | `ts_received` | `timestamptz` | Eintreffen der `session`-Nachricht bzw. Anlegen des Platzhalters |
 
@@ -439,7 +443,7 @@ Aus `k = session` (vom Laptop, ohne Pico-Header).
 
 `variety` ist eine Werteliste als `text` + `CHECK` wie alle anderen (ADR 0001, B4), kein PostgreSQL-`ENUM`. Einen Standardwert gibt es nicht: Die CLI muss die Art angeben; Platzhalter kennen sie noch nicht.
 
-**Nicht übernommen:** `desc`, `setup` und `by` aus dem Schema. Beschreibung und Aufbau werden nicht gebraucht; welche Picos zu einer Session gehören, ergibt sich aus `runs.session_id`, eine Urheber-Spalte ist daher überflüssig. Die Felder bleiben vorerst im Schema `v2` und stehen im Original in `raw_messages`.
+**Nicht übernommen:** `desc`, `setup` und `by` aus dem Schema. Beschreibung und Aufbau werden nicht gebraucht; welche Picos zu einer Session gehören, ergibt sich aus `runs.session_id`, eine Urheber-Spalte ist daher überflüssig. Seit `datenspec` v0.3.0 sind sie aus dem Schema entfernt.
 
 **Platzhalter:** `runs`, `commands` und `annotations` verweisen per FK auf `sessions`. MQTT garantiert keine Reihenfolge über Topics hinweg, und die `session`-Nachricht kann fehlen. Trifft eine unbekannte `session_id` ein, legt `processor` (**angepasst durch ADR 0003**) deshalb eine Platzhalter-Session an (wie bei `boots` und `runs`); die `session`-Nachricht füllt sie später auf. Der FK wird sofort geprüft (nicht `DEFERRABLE`), `processor` legt den Platzhalter also vor dem verweisenden Datensatz an.
 
@@ -453,7 +457,7 @@ Aus `k = session` (vom Laptop, ohne Pico-Header).
 
 ### `run_tags`
 
-Aus `k = tag` (vom Laptop, ohne Pico-Header; **noch nicht im Schema**, siehe [Nötige Schemaänderungen](#nötige-schemaänderungen-für-v2)). Die Tabelle ist eine **Historie**: jede Tag-Nachricht ist eine Zeile, nichts wird überschrieben.
+Aus `k = tag` (vom Laptop, ohne Pico-Header; seit `datenspec` v0.3.0, siehe [Schemaänderungen in v0.3.0](#schemaänderungen-in-datenspec-v030)). Die Tabelle ist eine **Historie**: jede Tag-Nachricht ist eine Zeile, nichts wird überschrieben.
 
 | Spalte | Typ | Schema |
 |---|---|---|
@@ -510,13 +514,14 @@ Eine Zeile pro importierter SD-Datei. Jede SD-Zeile in `raw_messages` verweist p
 | `imported_at` | `timestamptz NOT NULL DEFAULT now()` | |
 | `status` | `text NOT NULL`, `CHECK (status in ('landed','complete','incomplete','failed'))` | siehe unten |
 | `lines_total` | `integer NOT NULL DEFAULT 0`, `CHECK (>= 0)` | alle Zeilen der Datei |
+| `error` | `text NULL`, `CHECK ((status = 'failed') = (error IS NOT NULL))` | **(ADR 0004)** lesbarer Grund bei `failed`; sonst `NULL` |
 
 **Status:**
 
 | Status | gesetzt von | Bedeutung |
 |---|---|---|
 | `landed` | SD-Importer | alle Zeilen in `raw_messages`, Verarbeitung ausstehend |
-| `failed` | SD-Importer | Datei ließ sich gar nicht verarbeiten, keine Zeilen angelandet |
+| `failed` | SD-Importer | Datei ließ sich gar nicht verarbeiten, keine Zeilen angelandet; Grund in `error` |
 | `complete` | `processor` | alle Zeilen verarbeitet, Ende-Datensatz der Messreihe vorhanden, letzte Zeile nicht abgeschnitten |
 | `incomplete` | `processor` | alle Zeilen verarbeitet, aber kein Ende-Datensatz oder letzte Zeile abgeschnitten (Stromausfall) |
 
@@ -530,8 +535,9 @@ Eine Zeile pro importierter SD-Datei. Jede SD-Zeile in `raw_messages` verweist p
 | `device_id` nur ableiten (**ADR 0003**) | von `processor` nachtragen (gespeicherte Ableitung); SD-Importer liest `dev` aus der ersten Zeile (parst doch wieder, zwei Schreiber auf `devices`) |
 | `file_hash` als Hex-`text` | `bytea` (32 Byte): kompakter, in SQL nicht direkt lesbar |
 | Zeilenzahlen per View (**ADR 0003**) | gespeichert in `lines_ok`, `lines_error`, `lines_duplicate`: nach einem Neuaufbau veraltet, passen nicht zu allen `result`-Werten |
+| Grund bei `failed` als `error text` (**ADR 0004**) | nur im Log (flüchtig; die Datei lässt sich wegen `file_hash UNIQUE` nicht erneut importieren); zusätzlich `error_code` |
 
-**Rechte:** Der SD-Importer (Rolle `ingestor`) braucht nur `INSERT`: Er legt die Zeile gleich mit `landed` oder `failed` an. `processor` bekommt `UPDATE (status)`.
+**Rechte:** Der SD-Importer (Rolle `ingestor`) braucht nur `INSERT`: Er legt die Zeile gleich mit `landed` oder `failed` (samt `error`) an. `processor` bekommt `UPDATE (status)`.
 
 ### `clock_corrections`
 
@@ -568,6 +574,7 @@ PK `(device_id, boot_id, correction_version, up_from_ms)`. Eine `correction_vers
 | `processing_backlog` | **(ADR 0003)** Nachrichten in `raw_messages` ohne Zeile in `raw_processing`, mit Alter; Grundlage für den Verzugs-Alarm |
 | `processing_anomalies` | **(ADR 0003)** Stand-Zeilen ohne Original sowie Verstöße gegen die Regeln für `duplicate_of` (andere `source`, Kette, Verweis auf sich selbst) |
 | `imports_summary` | **(ADR 0003)** pro Import `imports` plus abgeleitete `device_id` und Zeilenzahlen je `result` |
+| `ingest_connections` | **(ADR 0004)** Verbindungsintervalle des MQTT-Ingests aus `ingest_events`, mit Art des Endes (`disconnected`, `crash`, `lost`) und Grenzen bei unbekanntem Ende ([ADR 0004, G3](0004-logging.md#g3-view-ingest_connections)) |
 
 Entscheidungen: `last_seen` aus `raw_messages` (verworfen: `telemetry`, nur alle ~60 s); korrigierte Zeit für `measurements`, `tcs_captures`, `errors`, `logs` (verworfen: `telemetry` und die übrigen Ereignistabellen); `alerts_current` aufgenommen. Die Views laufen mit den Rechten von `migrator`; die Default Privileges aus `001` geben sie für die lesenden Rollen frei.
 
@@ -582,7 +589,7 @@ Entscheidungen: `last_seen` aus `raw_messages` (verworfen: `telemetry`, nur alle
 
 ## Schemaänderungen v1 → v2
 
-Das Schema wird im Firmware-Repo aus Pydantic-Modellen erzeugt. Für diese Entscheidungen wurde es auf `v2` angehoben (brechende Änderungen, `v` = 2). Der Parser muss `v1` weiter lesen können, falls es SD-Karten mit `v1` gibt.
+Das Schema wird im Firmware-Repo aus Pydantic-Modellen erzeugt. Für diese Entscheidungen wurde es auf `v2` angehoben (brechende Änderungen, `v` = 2). Mit `v1` wurden nie Daten erzeugt; der Parser liest nur `v2`.
 
 | # | Änderung in `v2` | Grund |
 |---|---|---|
@@ -596,19 +603,19 @@ Das Schema wird im Firmware-Repo aus Pydantic-Modellen erzeugt. Für diese Entsc
 
 Entscheidungen im Schema-Repo: `run` als Zähler im Flash (statt `boot · 1000 + n`), ein Typ `run` mit `ev` (statt `run_start`/`run_end`), neue Version `v2` (statt `v1` zu ändern).
 
-## Nötige Schemaänderungen für v2
+## Schemaänderungen in `datenspec` v0.3.0
 
-Noch nicht im Schema-Repo umgesetzt. Beides sind Ergänzungen (neuer Typ, neues Topic), keine brechenden Änderungen. Die fortlaufende Sammelliste mit allen Details steht in [`docs/spec-aenderungen.md`](../spec-aenderungen.md).
+Umgesetzt im Schema-Repo, gesammelt in [`docs/spec-aenderungen.md`](../spec-aenderungen.md). Weil es noch keine Daten mit `v2` gab, wurde `v2` direkt geändert; `v` bleibt 2.
 
 | # | Änderung | Grund |
 |---|---|---|
-| 1 | Neuer Typ `tag` (vom Laptop, ohne Pico-Header): `v`, `k = "tag"`, `id` (UUID), `dev` (16 Hex), `run` (integer ≥ 0), `key` (string), `value` (string oder `null` = löschen), `ts` (number, Unix-Sekunden) | `run_tags` |
-| 2 | Neues Topic in `topics.py`, vorgeschlagen `thesis/laptop/tag` (QoS 1, nicht retained, Sender Laptop, Empfänger Pipeline) | Namensregel: Laptop-Nachrichten an die Pipeline tragen den Absender im Namen |
+| 1 | Neuer Typ `tag` (vom Laptop, ohne Pico-Header): `v`, `k = "tag"`, `id` (UUID), `dev` (16 Hex), `run` (integer ≥ 0), `key` (`^[a-z0-9_]+$`), `value` (string oder `null` = löschen), `ts` (number, Unix-Sekunden) | `run_tags` |
+| 2 | Neues Topic `thesis/laptop/tag` (QoS 1, nicht retained, Sender Laptop, Empfänger Pipeline) | Namensregel: Laptop-Nachrichten an die Pipeline tragen den Absender im Namen |
+| 3 | `session`: Pflichtfeld `variety` (`normal`, `calibration`, `functional`, `flowrate`); `desc`, `setup`, `by` entfernt | `sessions.variety`; nicht gespeicherte Felder |
+| 4 | Konsistenzregeln wie in der DB: `info.sd.free ≤ info.sd.total`, `tele.buf.fill ≤ tele.buf.cap`, `tele.ntp.last_up ≤ up`, `peak_nm = null` für die vis-LED; Start und Ende einer Messreihe im selben Boot (dokumentiert, nicht prüfbar) | `CHECK`s in `boots`, `telemetry`, `runs` |
 
-Nicht übernommene Felder in `session` (`desc`, `setup`, `by`) bleiben vorerst im Schema; die Pipeline ignoriert sie.
+Zusätzlich im Schema, ohne Gegenstück in der DB: `info.ds18b20.rom` ist genau dann gesetzt, wenn `sensors.ds18b20` wahr ist. `info.leds[].pin` bleibt im Schema und wird in `boots.led_*_pin` gespeichert.
 
 ## Offene Punkte
-
-- Topic für `tag` bestätigen (Vorschlag `thesis/laptop/tag`) und Typ `tag` im Schema-Repo umsetzen
 
 - Umrechnung der TCS3448-Rohcounts (Normierung auf Gain und Integrationszeit, Kalibrierung): Parameter voraussichtlich in der Ergebnis-DB, mit dem Entwurf der Ergebnis-DB klären

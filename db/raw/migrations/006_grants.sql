@@ -1,6 +1,6 @@
 -- ingestor (MQTT-Ingestor und SD-Importer): landen nur an ----------------------------
 
-GRANT INSERT ON raw_messages, imports TO ingestor;
+GRANT INSERT ON raw_messages, imports, ingest_events TO ingestor;
 
 -- processor (Verarbeitung): einziger Schreiber der Daten- und Metatabellen -----------
 
@@ -40,6 +40,9 @@ GRANT UPDATE (
     led_nir_peak_nm,
     led_blue_peak_nm,
     led_vis_peak_nm,
+    led_nir_pin,
+    led_blue_pin,
+    led_vis_pin,
     capture_sequence,
     capture_settle_ms,
     capture_on_ms,

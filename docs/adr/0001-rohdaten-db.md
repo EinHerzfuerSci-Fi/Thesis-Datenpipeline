@@ -1,11 +1,11 @@
 # ADR 0001: Architektur der Rohdaten-Datenbank
 
-Stand: 2026-09-30
+Stand: 2026-10-02
 Status: angenommen
 
 Grundlage ist [`docs/architecture.md`](../architecture.md). Dieses Dokument legt die Struktur der Rohdaten-DB (PostgreSQL + TimescaleDB) fest. Es enthält pro Entscheidung die gewählte Variante, die verworfenen Alternativen und die Tradeoffs.
 
-Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Beim Abgleich mit dem Nachrichtenschema (`schemas/v1/`, inzwischen `v2`) wurden einige Punkte dieses Dokuments angepasst; sie sind mit **(angepasst durch ADR 0002)** markiert. Punkte, die sich durch den Ingest als ELT ([ADR 0003](0003-ingest-elt.md)) ändern, sind mit **(angepasst durch ADR 0003)** markiert.
+Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Beim Abgleich mit dem Nachrichtenschema (`schemas/v1/`, inzwischen `v2`) wurden einige Punkte dieses Dokuments angepasst; sie sind mit **(angepasst durch ADR 0002)** markiert. Punkte, die sich durch den Ingest als ELT ([ADR 0003](0003-ingest-elt.md)) ändern, sind mit **(angepasst durch ADR 0003)** markiert, Punkte aus dem Logging-Konzept ([ADR 0004](0004-logging.md)) mit **(angepasst durch ADR 0004)**.
 
 ## Überblick
 
@@ -51,6 +51,7 @@ Die Spalten aller Tabellen stehen in [ADR 0002](0002-rohdaten-db-spalten.md). Be
 | `run_tags` | normal | Historie der Key/Value-Tags pro Messreihe |
 | `annotations` | normal | zeitgestempelte Notizen |
 | `imports` | normal | importierte SD-Dateien |
+| `ingest_events` | normal | Start/Stopp und Verbindungen des MQTT-Ingests zum Broker (ADR 0004) |
 | `clock_corrections` | normal | Kopie der Korrekturparameter aus der Ergebnis-DB |
 
 ---
@@ -216,6 +217,8 @@ Gilt für `state`, `end_reason`, `source`, Log-`level`, `ts_quality`, `alert_id`
 Eine Zeile pro SD-Datei: Hash, Dateiname, Archivpfad, Zeitpunkt, `device_id`/`run_id`, Status (`complete` / `incomplete` / `failed`), Zeilenzahlen (gesamt, ok, fehlerhaft, Duplikat).
 
 **(angepasst durch ADR 0003)** Der SD-Importer legt die Zeile mit allen Zeilen der Datei in einer Transaktion an (Status `landed` oder `failed`); den Endstatus `complete`/`incomplete` setzt `processor`. Gespeichert wird nur noch `lines_total`, die übrigen Zeilenzahlen und `device_id` kommen per View aus `raw_processing`.
+
+**(angepasst durch ADR 0004)** Bei `failed` speichert der SD-Importer den Grund in `imports.error` ([ADR 0004, G1](0004-logging.md#g1-importserror)).
 
 **Keine `import_id` in den Datentabellen**, stattdessen in `raw_messages`.
 
@@ -386,7 +389,7 @@ Nach dem Anlegen prüfen: `timescaledb_information.jobs` darf keine Columnstore-
 | Rolle | Rechte |
 |---|---|
 | `migrator` | eigene Rolle, Owner der Datenbank und aller Objekte, DDL; manuelle Korrekturen |
-| `ingestor` | **(angepasst durch ADR 0003)** MQTT-Ingest und SD-Importer: nur `INSERT` auf `raw_messages` und `imports`, sonst `SELECT`; `USAGE` auf die Sequenzen |
+| `ingestor` | **(angepasst durch ADR 0003)** MQTT-Ingest und SD-Importer: nur `INSERT` auf `raw_messages` und `imports`, sonst `SELECT`; `USAGE` auf die Sequenzen. **(angepasst durch ADR 0004)** Zusätzlich `INSERT` auf `ingest_events` |
 | `processor` | **neu durch ADR 0003:** `INSERT` + `SELECT` auf Datentabellen und alle Tabellen, deren Zeilen er nur anlegt (`devices`, `run_events`, `device_status`, `annotations`, `commands`, `run_tags`, `raw_processing`); zusätzlich `UPDATE` auf `boots`, `sessions` (Platzhalter auffüllen), `imports` (nur `status`) und **spaltenweise** auf `runs` (ohne `notes`); `USAGE` auf die Sequenzen. `run_tags`: nur `INSERT` (Historie) |
 | `evaluator` | `SELECT` überall; Schreibrecht nur auf `clock_corrections` |
 | `grafana_ro` | nur `SELECT` |
@@ -414,7 +417,7 @@ Nach dem Anlegen prüfen: `timescaledb_information.jobs` darf keine Columnstore-
 
 ## Offene Punkte
 
-- Fortlaufendes `up` in der Firmware sicherstellen (C1). Topics stehen in `schemas/v2/topics.py`. Die Schemaänderungen sind mit `v2` umgesetzt, siehe [ADR 0002](0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2).
+- Fortlaufendes `up` in der Firmware sicherstellen (C1). Topics stehen in `datenspec.topics`. Die Schemaänderungen sind mit `v2` umgesetzt (zuletzt `datenspec` v0.3.0), siehe [ADR 0002](0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2).
 - Umgesetzt in `compose.yaml`: `ingestor` und `sd-importer` melden sich als `ingestor` an, `evaluator` als `evaluator`, Grafana als `grafana_ro`; nur `migrate` nutzt den Superuser. Dienst `processor` meldet sich als `processor` an (ADR 0003)
 
-[`docs/architecture.md`](../architecture.md) ist an ADR 0001, ADR 0002 und ADR 0003 angeglichen.
+[`docs/architecture.md`](../architecture.md) ist an ADR 0001, ADR 0002, ADR 0003 und ADR 0004 angeglichen.

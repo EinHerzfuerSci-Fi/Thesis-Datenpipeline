@@ -30,7 +30,7 @@ build-backend = "uv_build"
 module-name = "pipeline"
 
 [tool.uv.sources]
-datenspec = { git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec", tag = "v0.1.0" }
+datenspec = { git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec", tag = "v0.3.0" }
 
 [dependency-groups]
 dev = [

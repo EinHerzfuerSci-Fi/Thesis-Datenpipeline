@@ -428,8 +428,8 @@ wheels = [
 
 [[package]]
 name = "datenspec"
-version = "0.1.0"
-source = { git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec?tag=v0.1.0#e9df8c0125334ff37c0be8a0368e52f439347969" }
+version = "0.3.0"
+source = { git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec?tag=v0.3.0#1caa978a130e05bfbd2167e88e62f34870616f0a" }
 dependencies = [
     { name = "pydantic" },
 ]
@@ -2205,7 +2205,7 @@ notebooks = [
 
 [package.metadata]
 requires-dist = [
-    { name = "datenspec", git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec?tag=v0.1.0" },
+    { name = "datenspec", git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec?tag=v0.3.0" },
     { name = "numpy", specifier = ">=2.5.3" },
     { name = "paho-mqtt", specifier = ">=2.1.0" },
     { name = "pandas", specifier = ">=3.0.6" },
