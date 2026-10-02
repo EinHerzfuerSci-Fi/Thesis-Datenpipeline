@@ -18,6 +18,7 @@ WORKDIR /app
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
+    --mount=type=bind,source=simulator/pyproject.toml,target=simulator/pyproject.toml \
     --mount=type=secret,id=github_token,env=GITHUB_TOKEN \
     if [ -n "${GITHUB_TOKEN}" ]; then \
         export GIT_CONFIG_COUNT=1 \
@@ -27,6 +28,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && uv sync --locked --no-install-project --no-editable --no-default-groups
 
 COPY pyproject.toml uv.lock README.md ./
+# Workspace-Mitglied picosim: uv braucht nur seine Metadaten, installiert wird es nicht.
+COPY simulator/pyproject.toml simulator/
 COPY src/ src/
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=secret,id=github_token,env=GITHUB_TOKEN \

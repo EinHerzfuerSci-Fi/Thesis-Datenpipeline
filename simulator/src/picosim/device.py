@@ -1,0 +1,441 @@
+"""Ein simulierter Pico: Zustandsautomat, Zähler, Datensätze, Befehle.
+
+Bildet das von außen sichtbare Verhalten nach (``architecture.md`` §3, §4.3, §5):
+
+- ``boot`` und ``run`` zählen im Flash, ``seq`` pro Typ: ``data`` pro Messreihe ab 0,
+  alle anderen Typen pro Boot.
+- Höchstens eine laufende Messreihe; der Pico überwacht ihre Dauer selbst.
+- Ein Neustart beendet eine laufende Messreihe ohne Ende-Datensatz.
+- Jeder empfangene Befehl wird mit ``ack`` beantwortet.
+"""
+
+import hashlib
+import json
+import logging
+import random
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from picosim import topics
+from picosim.bus import Bus, PicoLink
+from picosim.clock import PicoClock
+from picosim.flash import Flash
+from picosim.manifest import BootTruth, Manifest, RunTruth
+from picosim.scheduler import Scheduler
+from picosim.sensors import LED_IDS, LED_PEAK_NM, Environment, SensorConfig, Sensors
+
+log = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 2
+"""Wert von ``v``: Spec v0.3.0 (``schemas/v3/``) hat ``v2`` direkt geändert."""
+
+
+@dataclass(frozen=True)
+class Alarm:
+    id: str
+    quantity: str
+    """``t`` oder ``rh`` des DHT22."""
+    threshold: float
+    above: bool
+    hysteresis: float
+    sev: str = "warn"
+
+
+DEFAULT_ALARMS = (
+    Alarm("temp_high", "t", 30.0, above=True, hysteresis=0.5),
+    Alarm("temp_low", "t", 10.0, above=False, hysteresis=0.5),
+    Alarm("humidity_high", "rh", 0.80, above=True, hysteresis=0.02),
+)
+
+
+@dataclass(frozen=True)
+class PicoConfig:
+    """Konfiguration eines simulierten Picos; ``info`` meldet sie bei jedem Boot."""
+
+    name: str | None = None
+    """``info.sys.device_name``; Standard ``pico-<Index>``."""
+    fw: str = "0.3.0-sim"
+    sample_interval_ms: int = 1000
+    default_dur_s: int = 600
+    """Dauer bei ``cmd start`` mit ``dur = null``."""
+    tele_interval_s: float = 60.0
+    ntp_interval_s: float = 900.0
+    first_sync_s: float | None = 2.0
+    """Erste NTP-Synchronisation nach dem Boot; ``None`` = nie (``ts`` bleibt ``null``)."""
+    drift_ppm: float | None = None
+    """Gangabweichung des Quarzes; ``None`` = zufällig im Bereich ±20 ppm."""
+    sensors: SensorConfig = field(default_factory=SensorConfig)
+    alarms: tuple[Alarm, ...] = DEFAULT_ALARMS
+    buf_cap: int = 256
+    ssid: str = "thesis-lab"
+
+
+@dataclass
+class ActiveRun:
+    truth: RunTruth
+    start_t: float
+    """Wahre Startzeit; Messzyklen liegen bei ``start_t + k · Intervall``."""
+
+    @property
+    def run_id(self) -> int:
+        return self.truth.run
+
+
+def device_id(seed: int, index: int) -> str:
+    """Stabile Hardware-ID aus Seed und Index, 16 Hex-Zeichen."""
+    return hashlib.sha256(f"picosim:{seed}:{index}".encode()).hexdigest()[:16]
+
+
+class SimPico:
+    def __init__(
+        self,
+        index: int,
+        seed: int,
+        config: PicoConfig,
+        scheduler: Scheduler,
+        bus: Bus,
+        manifest: Manifest,
+        flash: Flash | None = None,
+    ) -> None:
+        self.index = index
+        self.dev = device_id(seed, index)
+        self.config = config
+        self.name = config.name or f"pico-{index}"
+        self.scheduler = scheduler
+        self.bus = bus
+        self.flash = flash or Flash()
+        self.rng = random.Random(f"picosim:{seed}:{index}")
+        self.truth = manifest.device(self.dev, self.name)
+        rom = "28" + hashlib.sha256(f"rom:{self.dev}".encode()).hexdigest()[:14]
+        self.environment = Environment(phase=self.rng.uniform(0, 6.28))
+        self.sensors = Sensors(config.sensors, self.environment, self.rng, rom)
+        self.drift_ppm = (
+            config.drift_ppm
+            if config.drift_ppm is not None
+            else self.rng.uniform(-20, 20)
+        )
+
+        self.powered = False
+        self.boot: int = -1
+        self.clock = PicoClock(boot_at=scheduler.now, drift_ppm=self.drift_ppm)
+        self.run: ActiveRun | None = None
+        self._link: PicoLink | None = None
+        self._seq: dict[str, int] = {}
+        self._alarm_raised: dict[str, bool] = {}
+        self._generation = 0
+        """Zählt Boots; geplante Aufgaben eines alten Boots verfallen."""
+
+    @property
+    def run_id(self) -> int | None:
+        return self.run.run_id if self.run else None
+
+    # Ein- und Ausschalten
+
+    def power_on(self, reset_cause: str = "PWRON") -> None:
+        if self.powered:
+            return
+        self._generation += 1
+        self.powered = True
+        self.boot = self.flash.take_boot()
+        self.clock = PicoClock(boot_at=self.scheduler.now, drift_ppm=self.drift_ppm)
+        self.truth.boots.append(BootTruth(self.boot, reset_cause, self.clock))
+        self._seq = {}
+        self._alarm_raised = {}
+        self._link = self.bus.pico_link(self.dev, self.on_command)
+        self._link.connect()
+        self._emit("info", self._info_body(reset_cause), run=None)
+        self._log("info", "main", "boot complete", {"reset_cause": reset_cause})
+
+        gen = self._generation
+        self._every(1.0, self.config.tele_interval_s, gen, self._send_tele)
+        if self.config.first_sync_s is not None:
+            self._every(
+                self.config.first_sync_s, self.config.ntp_interval_s, gen, self._ntp_sync
+            )
+
+    def power_off(self) -> None:
+        """Strom weg: keine Ende-Datensätze, der Broker meldet ``offline`` per Last Will."""
+        if not self.powered:
+            return
+        if self.run is not None:
+            self.run.truth.ended_at = self.scheduler.now
+            self.run = None
+        self.truth.boots[-1].power_off_at = self.scheduler.now
+        self.powered = False
+        self._generation += 1
+        if self._link is not None:
+            self._link.power_off()
+            self._link = None
+
+    def reboot(self, delay_s: float = 2.0, reset_cause: str = "WDT") -> None:
+        self.power_off()
+        self.scheduler.after(delay_s, lambda: self.power_on(reset_cause))
+
+    # Messreihen
+
+    def start_run(
+        self, dur: int | None, session: str | None = None, cmd_id: str | None = None
+    ) -> int | None:
+        """Startet eine Messreihe; ``None``, wenn schon eine läuft oder der Pico aus ist."""
+        if not self.powered or self.run is not None:
+            return None
+        truth = RunTruth(
+            run=self.flash.take_run(),
+            boot=self.boot,
+            dur=dur,
+            session=session,
+            cmd_id=cmd_id,
+            started_at=self.scheduler.now,
+        )
+        self.truth.runs.append(truth)
+        self.run = ActiveRun(truth, start_t=self.scheduler.now)
+        self._emit(
+            "run",
+            {"ev": "start", "dur": dur, "session": session, "cmd_id": cmd_id},
+            run=truth.run,
+        )
+        self._log("info", "run", "run started", {"run": truth.run, "dur": dur})
+        gen, run_id = self._generation, truth.run
+        self.scheduler.at(self.scheduler.now, lambda: self._sample(gen, run_id))
+        if dur is not None:
+            self.scheduler.after(
+                self.clock.sim_delay(dur),
+                lambda: self._end_if_current(gen, run_id, "duration"),
+            )
+        return truth.run
+
+    def end_run(self, reason: str, cmd_id: str | None = None) -> None:
+        if self.run is None:
+            return
+        truth = self.run.truth
+        truth.ended_at = self.scheduler.now
+        truth.end_reason = reason
+        self._emit(
+            "run",
+            {"ev": "end", "cmd_id": cmd_id, "reason": reason, "n_data": truth.n_data},
+            run=truth.run,
+        )
+        self.run = None
+        self._log("info", "run", "run ended", {"run": truth.run, "reason": reason})
+
+    def _end_if_current(self, gen: int, run_id: int, reason: str) -> None:
+        if gen == self._generation and self.run_id == run_id:
+            self.end_run(reason)
+
+    def _sample(self, gen: int, run_id: int) -> None:
+        if gen != self._generation or self.run is None or self.run.run_id != run_id:
+            return
+        truth = self.run.truth
+        seq = truth.n_data
+        m = self.sensors.measure(self.scheduler.now)
+        self._emit("data", {"m": m}, run=run_id, seq=seq)
+        truth.n_data += 1
+        self._check_alarms(m, seq)
+        interval = self.clock.sim_delay(self.config.sample_interval_ms / 1000)
+        next_t = self.run.start_t + truth.n_data * interval
+        self.scheduler.at(next_t, lambda: self._sample(gen, run_id))
+
+    # Befehle
+
+    def on_command(self, topic: str, payload: bytes) -> None:
+        if not self.powered:
+            return
+        try:
+            cmd = json.loads(payload)
+            cmd_id, act = cmd["id"], cmd["act"]
+        except ValueError, KeyError, TypeError:
+            self._log("warn", "cmd", "invalid command", {"topic": topic})
+            return
+        if act == "start":
+            if self.run is not None:
+                self._ack(
+                    cmd_id, "rejected", f"run {self.run.run_id} is active", self.run_id
+                )
+                return
+            dur = cmd.get("dur")
+            run_id = self.start_run(
+                self.config.default_dur_s if dur is None else dur,
+                cmd.get("session"),
+                cmd_id,
+            )
+            self._ack(cmd_id, "ok", None, run_id)
+        elif act == "stop":
+            target = cmd.get("run")
+            if self.run is None or self.run.run_id != target:
+                self._ack(cmd_id, "rejected", f"run {target} is not active", self.run_id)
+                return
+            self.end_run("manual", cmd_id)
+            self._ack(cmd_id, "ok", None, target)
+        else:
+            self._ack(cmd_id, "error", f"unknown action {act!r}", self.run_id)
+
+    def _ack(self, cmd_id: str, res: str, msg: str | None, run: int | None) -> None:
+        self._emit("ack", {"cmd_id": cmd_id, "res": res, "msg": msg}, run=run)
+
+    # Störungen, die ein Szenario auslösen kann
+
+    def fail_sensor(self, sensor: str, duration_s: float) -> None:
+        """Sensor antwortet ``duration_s`` lang nicht: ``err``, Messwert ``null``."""
+        self.sensors.failed.add(sensor)
+        self._emit(
+            "err",
+            {
+                "module": sensor,
+                "reason": "sensor does not respond",
+                "code": 1,
+                "state": None,
+            },
+            run=self.run_id,
+        )
+        gen = self._generation
+
+        def recover() -> None:
+            self.sensors.failed.discard(sensor)
+            if gen == self._generation:
+                self._log("info", sensor, "sensor responds again")
+
+        self.scheduler.after(duration_s, recover)
+
+    # Periodische Aufgaben
+
+    def _every(
+        self, first: float, interval: float, gen: int, task: Callable[[], None]
+    ) -> None:
+        def tick() -> None:
+            if gen != self._generation:
+                return
+            task()
+            self.scheduler.after(self.clock.sim_delay(interval), tick)
+
+        self.scheduler.after(self.clock.sim_delay(first), tick)
+
+    def _ntp_sync(self) -> None:
+        sync = self.clock.sync(self.scheduler.now, self.rng)
+        self._log("info", "ntp", "time synchronized", {"corr": sync.corr})
+
+    def _send_tele(self) -> None:
+        stats = self._link.stats if self._link else None
+        last = self.clock.syncs[-1] if self.clock.syncs else None
+        air = self.environment.temperature(self.scheduler.now)
+        body = {
+            "sys": {
+                "mem_free": int(self.rng.gauss(180_000, 2_000)),
+                "cpu_temp": round(air + 6.0 + self.rng.gauss(0, 0.3), 1),
+                "vsys": round(self.rng.gauss(5.0, 0.02), 2),
+            },
+            "wlan": {"rssi": round(self.rng.gauss(-58, 2)), "ssid": self.config.ssid},
+            "mqtt": {
+                "state": stats.state if stats else "DISCONNECTED",
+                "reconnects": stats.reconnects if stats else 0,
+                "pub_ok": stats.pub_ok if stats else 0,
+                "pub_fail": stats.pub_fail if stats else 0,
+            },
+            # SD-Karte wird noch nicht simuliert; info.sd ist entsprechend null.
+            "sd": {"state": "DISCONNECTED"},
+            "buf": {"fill": 0, "cap": self.config.buf_cap},
+            "ntp": {"last_up": last.up, "last_corr": last.corr} if last else None,
+        }
+        self._emit("tele", body, run=self.run_id)
+
+    # Alarme
+
+    def _check_alarms(self, m: dict[str, Any], seq: int) -> None:
+        dht = m.get("dht22")
+        if not dht or self.run is None:
+            return
+        for alarm in self.config.alarms:
+            value = dht.get(alarm.quantity)
+            if value is None:
+                continue
+            raised = self._alarm_raised.get(alarm.id, False)
+            sign = 1 if alarm.above else -1
+            if not raised and sign * (value - alarm.threshold) > 0:
+                state = "raised"
+            elif raised and sign * (value - alarm.threshold) < -alarm.hysteresis:
+                state = "cleared"
+            else:
+                continue
+            self._alarm_raised[alarm.id] = state == "raised"
+            body = {
+                "id": alarm.id,
+                "state": state,
+                "src": "dht22",
+                "val": value,
+                "thr": alarm.threshold,
+                "sev": alarm.sev,
+                "ref_seq": seq,
+            }
+            self._emit("alert", body, run=self.run.run_id, alarm_id=alarm.id)
+
+    # Datensätze
+
+    def _log(
+        self, lvl: str, module: str, msg: str, ctx: dict[str, Any] | None = None
+    ) -> None:
+        self._emit(
+            "log", {"lvl": lvl, "module": module, "msg": msg, "ctx": ctx}, run=self.run_id
+        )
+
+    def _emit(
+        self,
+        k: str,
+        body: dict[str, Any],
+        *,
+        run: int | None,
+        seq: int | None = None,
+        alarm_id: str | None = None,
+    ) -> None:
+        if self._link is None:
+            return
+        if seq is None:
+            seq = self._seq.get(k, 0)
+            self._seq[k] = seq + 1
+        up = self.clock.up(self.scheduler.now)
+        record = {
+            "v": SCHEMA_VERSION,
+            "k": k,
+            "dev": self.dev,
+            "fw": self.config.fw,
+            "boot": self.boot,
+            "run": run,
+            "seq": seq,
+            "up": up,
+            "ts": self.clock.ts(up),
+            **body,
+        }
+        payload = json.dumps(record, separators=(",", ":")).encode()
+        topic = topics.topic(k, self.dev, alarm_id)
+        self._link.publish(topic, payload, retain=k in topics.RETAINED)
+
+    def _info_body(self, reset_cause: str) -> dict[str, Any]:
+        cfg = self.config.sensors
+        return {
+            "sys": {
+                "device_name": self.name,
+                "reset_cause": reset_cause,
+                "sample_interval_ms": self.config.sample_interval_ms,
+            },
+            "sensors": {
+                "ds18b20": cfg.ds18b20,
+                "dht22": cfg.dht22,
+                "tcs3448": cfg.tcs3448,
+            },
+            "ds18b20": {
+                "resolution_bits": cfg.ds18b20_resolution_bits,
+                "rom": self.sensors.rom if cfg.ds18b20 else None,
+            },
+            "tcs3448": {"smux_mode": cfg.smux_mode, "agc": cfg.agc},
+            "leds": [
+                {"id": led, "peak_nm": LED_PEAK_NM[led], "pin": 16 + i}
+                for i, led in enumerate(LED_IDS)
+            ],
+            "capture": {
+                "sequence": list(cfg.sequence),
+                "settle_ms": cfg.settle_ms,
+                "on_ms": cfg.on_ms,
+            },
+            "pio": {"hz": 125_000_000, "prog": "1"},
+            "pwm": {"hz": 20_000, "sync": True},
+            "sd": None,
+        }

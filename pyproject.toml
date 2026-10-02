@@ -29,12 +29,19 @@ build-backend = "uv_build"
 # src/thesis_datenpipeline/.
 module-name = "pipeline"
 
+[tool.uv.workspace]
+# Simulierte Picos (Paket picosim); nur in der Gruppe dev, nicht im Docker-Image.
+members = ["simulator"]
+
 [tool.uv.sources]
 datenspec = { git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec", tag = "v0.3.0" }
+picosim = { workspace = true }
 
 [dependency-groups]
 dev = [
+    "jsonschema>=4.26.0",
     "pandas-stubs~=3.0.5",
+    "picosim",
     "pytest>=9.1.1",
     "ruff>=0.16.9",
     "scipy-stubs~=1.18.1",
@@ -58,7 +65,7 @@ default-groups = ["dev", "notebooks"]
 [tool.ruff]
 line-length = 90
 target-version = "py314"
-src = ["src"]
+src = ["src", "simulator/src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "S", "B", "RUF", "UP", "PTH", "C4", "TRY", "SIM", "PLR2004", "PLE", "PLW", "FA", "DTZ", "PERF", "FURB", "PIE", "ISC", "RET", "NPY", "PD"]
@@ -66,9 +73,12 @@ ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004"]
+"simulator/tests/**" = ["S101", "PLR2004", "S311"]
+# Der Simulator braucht keine kryptografischen Zufallszahlen.
+"simulator/src/**" = ["S311"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "simulator/tests"]
 addopts = ["--strict-markers"]
 markers = [
     # Tests gegen echten Broker und echte Datenbanken im Container;
@@ -78,7 +88,7 @@ markers = [
 
 [tool.ty.environment]
 python-version = "3.14"
-root = ["src"]
+root = ["src", "simulator/src"]
 
 [tool.ty.src]
 exclude = ["data"]
