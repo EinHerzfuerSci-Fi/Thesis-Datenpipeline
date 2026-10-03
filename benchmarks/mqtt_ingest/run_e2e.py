@@ -35,7 +35,7 @@ TRUNCATE = (
 )
 
 
-def start_broker(conf: Path, image: str) -> str:
+def start_broker(conf: Path, image: str, port: int) -> str:
     subprocess.run(["docker", "rm", "-f", "bench-mqtt"], capture_output=True, check=False)
     cid = subprocess.check_output(
         [
@@ -45,7 +45,7 @@ def start_broker(conf: Path, image: str) -> str:
             "--name",
             "bench-mqtt",
             "-p",
-            "1883:1883",
+            f"{port}:1883",
             "-v",
             f"{conf.resolve()}:/mosquitto/config/mosquitto.conf:ro",
             image,
@@ -54,7 +54,7 @@ def start_broker(conf: Path, image: str) -> str:
     ).strip()
     for _ in range(50):
         try:
-            socket.create_connection(("localhost", 1883), timeout=0.2).close()
+            socket.create_connection(("localhost", port), timeout=0.2).close()
         except OSError:
             time.sleep(0.1)
         else:
@@ -75,6 +75,8 @@ def start_ingestor(
         "naive" if mode == "naive" else args.writer,
         "--dsn",
         args.dsn,
+        "--mqtt-port",
+        str(args.mqtt_port),
         "--max-delay",
         str(args.max_delay),
         "--receive-maximum",
@@ -115,12 +117,12 @@ def wait_drained(admin: psycopg.Connection, expected: int, timeout: float) -> fl
 
 
 def steady(args: argparse.Namespace, mode: str, db_cid: str, admin) -> dict:
-    mq_cid = start_broker(args.broker_conf, args.broker_image)
+    mq_cid = start_broker(args.broker_conf, args.broker_image, args.mqtt_port)
     proc = start_ingestor(args, mode)
     p = psutil.Process(proc.pid)
     c0 = (p.cpu_times(), container_cpu_s(db_cid), container_cpu_s(mq_cid))
     t0 = time.perf_counter()
-    sent = simulate.run(args.picos, args.hz, args.duration)
+    sent = simulate.run(args.picos, args.hz, args.duration, port=args.mqtt_port)
     drain = wait_drained(admin, sent, 120)
     wall = time.perf_counter() - t0
     ct = p.cpu_times()
@@ -151,10 +153,10 @@ def steady(args: argparse.Namespace, mode: str, db_cid: str, admin) -> dict:
 
 
 def backlog(args: argparse.Namespace, mode: str, db_cid: str, admin) -> dict:
-    start_broker(args.broker_conf, args.broker_image)
+    start_broker(args.broker_conf, args.broker_image, args.mqtt_port)
     # Einmal verbinden, damit der Broker die persistente Session mit Abo anlegt.
     stop_ingestor(start_ingestor(args, mode))
-    sent = simulate.run(args.picos, args.hz, args.duration)
+    sent = simulate.run(args.picos, args.hz, args.duration, port=args.mqtt_port)
     # Gemessen ab Prozessstart, also einschließlich Import und Verbindungsaufbau (~1 s).
     proc = start_ingestor(args, mode, settle=False)
     drain = wait_drained(admin, sent, 600)
@@ -185,6 +187,8 @@ def main() -> None:
     ap.add_argument("--protocol", choices=("v5", "v311"), default="v5")
     ap.add_argument("--broker-conf", type=Path, default=HERE / "mosquitto" / "tuned.conf")
     ap.add_argument("--broker-image", default=BROKER_IMAGE)
+    # Anderer Port als 1883, wenn der Broker aus compose.yaml schon läuft.
+    ap.add_argument("--mqtt-port", type=int, default=1883)
     ap.add_argument("--dsn", required=True)
     ap.add_argument("--admin-dsn", required=True)
     ap.add_argument("--db-container", default="tsdb")

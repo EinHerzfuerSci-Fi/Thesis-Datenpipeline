@@ -2,6 +2,7 @@
 
 import os
 import resource
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,29 @@ _CGROUP_ROOTS = (
 )
 
 
+def _read_in_container(container_id: str, *paths: str) -> str | None:
+    """Liest eine Datei im Container, z. B. unter Docker Desktop (macOS, Windows), wo
+    die cgroups in einer VM liegen und vom Host aus nicht sichtbar sind."""
+    for path in paths:
+        r = subprocess.run(
+            ["docker", "exec", container_id, "cat", path],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if r.returncode == 0:
+            return r.stdout
+    return None
+
+
+def _usage_usec(cpu_stat: str) -> float | None:
+    for line in cpu_stat.splitlines():
+        key, value = line.split()
+        if key == "usage_usec":
+            return int(value) / 1e6
+    return None
+
+
 def container_cpu_s(container_id: str) -> float:
     """Gesamte CPU-Zeit aller Prozesse eines Containers in Sekunden."""
     for root in _CGROUP_ROOTS:
@@ -23,11 +47,15 @@ def container_cpu_s(container_id: str) -> float:
             return int(v1.read_text()) / 1e9
         for name in (container_id, f"docker-{container_id}.scope"):
             v2 = root / name / "cpu.stat"
-            if v2.exists():
-                for line in v2.read_text().splitlines():
-                    key, value = line.split()
-                    if key == "usage_usec":
-                        return int(value) / 1e6
+            if v2.exists() and (s := _usage_usec(v2.read_text())) is not None:
+                return s
+    # Kein Zugriff vom Host: die eigene cgroup im Container lesen (cgroup v2, dann v1).
+    if (stat := _read_in_container(container_id, "/sys/fs/cgroup/cpu.stat")) and (
+        s := _usage_usec(stat)
+    ) is not None:
+        return s
+    if usage := _read_in_container(container_id, "/sys/fs/cgroup/cpuacct/cpuacct.usage"):
+        return int(usage) / 1e9
     raise FileNotFoundError(f"cgroup von {container_id} nicht gefunden")
 
 
@@ -38,6 +66,12 @@ def container_mem_b(container_id: str) -> int:
     ):
         if path.exists():
             return int(path.read_text())
+    if mem := _read_in_container(
+        container_id,
+        "/sys/fs/cgroup/memory.current",
+        "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+    ):
+        return int(mem)
     return -1
 
 
