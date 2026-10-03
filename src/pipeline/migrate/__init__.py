@@ -14,13 +14,22 @@ import hashlib
 import logging
 import re
 import time
-from enum import StrEnum
 from pathlib import Path
 
-import psycopg
 from psycopg import sql
-from pydantic import SecretStr, ValidationError
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import SecretStr
+from pydantic_settings import SettingsConfigDict
+
+from pipeline.common.config import load
+from pipeline.common.config.db import (
+    DbSettings,
+    Password,
+    RawDbSettings,
+    ResultsDbSettings,
+    Target,
+)
+from pipeline.common.config.network import NetworkSettings
+from pipeline.common.db import connect
 
 log = logging.getLogger(__name__)
 
@@ -38,42 +47,30 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 """
 
 
-class Target(StrEnum):
-    RAW = "raw"
-    RESULTS = "results"
-
-
 class MigrationError(Exception):
-    """Abbruch: Einstellungen fehlen oder Dateien und Datenbank passen nicht zusammen."""
+    """Abbruch: Dateien und Datenbank passen nicht zusammen."""
 
 
-class DbSettings(BaseSettings):
-    """Verbindung und Rollen-Passwörter einer Datenbank.
-
-    ``user``/``password`` sind der Superuser des Containers (POSTGRES_USER), nur für den
-    Bootstrap.
+class MigrateDbSettings(DbSettings):
+    """Zugangsdaten für ``migrate``: ``user``/``password`` sind der Superuser des Containers
+    (POSTGRES_USER), nur für den Bootstrap; dazu die Passwörter der Rollen.
     """
 
-    host: str = "localhost"
-    port: int = 5432
-    name: str
-    user: str
-    password: SecretStr
-    migrator_password: SecretStr
+    migrator_password: Password
 
     def role_passwords(self) -> dict[str, SecretStr]:
         return {"migrator": self.migrator_password}
 
 
-class RawDbSettings(DbSettings):
+class MigrateRawDbSettings(MigrateDbSettings, RawDbSettings):
     model_config = SettingsConfigDict(
         env_prefix="RAW_DB_", env_file=".env", extra="ignore"
     )
 
-    ingestor_password: SecretStr
-    processor_password: SecretStr
-    evaluator_password: SecretStr
-    grafana_ro_password: SecretStr
+    ingestor_password: Password
+    processor_password: Password
+    evaluator_password: Password
+    grafana_ro_password: Password
 
     def role_passwords(self) -> dict[str, SecretStr]:
         return {
@@ -85,43 +82,19 @@ class RawDbSettings(DbSettings):
         }
 
 
-class ResultsDbSettings(DbSettings):
+class MigrateResultsDbSettings(MigrateDbSettings, ResultsDbSettings):
     # Rollen der Ergebnis-DB folgen mit ihrem Entwurf.
     model_config = SettingsConfigDict(
         env_prefix="RESULTS_DB_", env_file=".env", extra="ignore"
     )
 
 
-def load_settings(target: Target) -> DbSettings:
-    settings_cls = {Target.RAW: RawDbSettings, Target.RESULTS: ResultsDbSettings}[target]
-    try:
-        return settings_cls()
-    except ValidationError as exc:
-        # Nur die Namen nennen: pydantic gibt sonst die eingelesenen Werte aus .env
-        # mit aus, darunter Passwörter.
-        prefix = settings_cls.model_config.get("env_prefix", "")
-        names = ", ".join(
-            f"{prefix}{err['loc'][0]}".upper() for err in exc.errors(include_input=False)
-        )
-        msg = f"Fehlende oder ungültige Einstellungen: {names}"
-        raise MigrationError(msg) from None
-
-
-def connect(settings: DbSettings, user: str, password: SecretStr) -> psycopg.Connection:
-    return psycopg.connect(
-        host=settings.host,
-        port=settings.port,
-        dbname=settings.name,
-        user=user,
-        password=password.get_secret_value(),
-        autocommit=True,
-    )
-
-
-def bootstrap(settings: DbSettings, db_dir: Path) -> None:
+def bootstrap(
+    network: NetworkSettings, settings: MigrateDbSettings, db_dir: Path
+) -> None:
     """Extension, Rollen und DB-Owner anlegen, danach Passwörter setzen."""
     script = (db_dir / "bootstrap.sql").read_bytes()
-    with connect(settings, settings.user, settings.password) as conn:
+    with connect(network, settings, autocommit=True) as conn:
         conn.execute(script)
         for role, password in settings.role_passwords().items():
             conn.execute(
@@ -129,20 +102,25 @@ def bootstrap(settings: DbSettings, db_dir: Path) -> None:
                     sql.Identifier(role), sql.Literal(password.get_secret_value())
                 )
             )
-    log.info(
-        "Bootstrap ausgeführt, Passwörter für %d Rollen gesetzt",
-        len(settings.role_passwords()),
-    )
+    log.info("Bootstrap ausgeführt", extra={"roles": len(settings.role_passwords())})
 
 
 def migration_files(migrations_dir: Path) -> list[Path]:
     return sorted(p for p in migrations_dir.iterdir() if MIGRATION_FILE.match(p.name))
 
 
-def apply_migrations(settings: DbSettings, db_dir: Path) -> int:
+def apply_migrations(
+    network: NetworkSettings, settings: MigrateDbSettings, db_dir: Path
+) -> int:
     """Fehlende Migrationen anwenden; gibt die Anzahl der angewendeten Dateien zurück."""
     files = migration_files(db_dir / "migrations")
-    with connect(settings, "migrator", settings.migrator_password) as conn:
+    with connect(
+        network,
+        settings,
+        user="migrator",
+        password=settings.migrator_password,
+        autocommit=True,
+    ) as conn:
         conn.execute("SELECT pg_advisory_lock(%s)", (LOCK_ID,))
         conn.execute(CREATE_SCHEMA_MIGRATIONS)
         applied: dict[str, str] = dict(
@@ -166,7 +144,7 @@ def apply_migrations(settings: DbSettings, db_dir: Path) -> int:
                         "Angewendete Migrationen nie ändern, stattdessen eine neue Datei anlegen."
                     )
                     raise MigrationError(msg)
-                log.info("übersprungen  %s", path.name)
+                log.info("Migration übersprungen", extra={"file": path.name})
                 continue
 
             start = time.perf_counter()
@@ -176,14 +154,25 @@ def apply_migrations(settings: DbSettings, db_dir: Path) -> int:
                     "INSERT INTO schema_migrations (filename, sha256) VALUES (%s, %s)",
                     (path.name, digest),
                 )
-            log.info("angewendet    %s (%.2f s)", path.name, time.perf_counter() - start)
+            log.info(
+                "Migration angewendet",
+                extra={
+                    "file": path.name,
+                    "duration_s": round(time.perf_counter() - start, 2),
+                },
+            )
             count += 1
 
     return count
 
 
 def run(target: Target, base_dir: Path) -> int:
-    settings = load_settings(target)
+    network = load(NetworkSettings)
+    settings_cls = {
+        Target.RAW: MigrateRawDbSettings,
+        Target.RESULTS: MigrateResultsDbSettings,
+    }
+    settings = load(settings_cls[target])
     db_dir = base_dir / target.value
-    bootstrap(settings, db_dir)
-    return apply_migrations(settings, db_dir)
+    bootstrap(network, settings, db_dir)
+    return apply_migrations(network, settings, db_dir)

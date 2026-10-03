@@ -354,16 +354,16 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 **Telemetrie gibt es in zwei Arten:**
 
 - **Pico-Telemetrie** kommt per MQTT und liegt in der Rohdaten-DB.
-- **Pipeline-Telemetrie** (Nachrichten pro Sekunde, Parse-Fehler, Import- und Auswertungsdauer) stellen die Services als Prometheus-Metriken bereit.
+- **Pipeline-Telemetrie** (Nachrichten pro Sekunde, Parse-Fehler, Import- und Auswertungsdauer) stellen die Services als Prometheus-Metriken bereit. Namen (`pipeline_…`), Labels, Katalog je Dienst, Aufbewahrung (90 Tage), Dashboard und Alarme: [ADR 0005](adr/0005-metriken.md).
 
-**Logs der Pipeline-Dienste** (**angepasst durch ADR 0004**, [ADR 0004](adr/0004-logging.md)): Die Dienste loggen JSON pro Zeile auf stdout, Docker rotiert (Treiber `local`). In Grafana erscheint nur die Anzahl der Meldungen je Level (Prometheus-Zähler `log_messages_total{level}`), den Text liest man per `docker logs`. Fehler einzelner Nachrichten stehen nur in `raw_processing`, nicht im Log. Kein Tracing; Kennungen wie `raw_id` und `import_id` stehen in jeder betroffenen Log-Zeile. Loki lässt sich später ohne Codeänderung ergänzen (Alloy über die Docker-API).
+**Logs der Pipeline-Dienste** (**angepasst durch ADR 0004**, [ADR 0004](adr/0004-logging.md)): Die Dienste loggen JSON pro Zeile auf stdout, Docker rotiert (Treiber `local`). In Grafana erscheint nur die Anzahl der Meldungen je Level (Prometheus-Zähler `pipeline_log_messages_total{level}`), den Text liest man per `docker logs`. Fehler einzelner Nachrichten stehen nur in `raw_processing`, nicht im Log. Kein Tracing; Kennungen wie `raw_id` und `import_id` stehen in jeder betroffenen Log-Zeile. Loki lässt sich später ohne Codeänderung ergänzen (Alloy über die Docker-API).
 
 **Dashboards:**
 
 1. Flottenübersicht: alle Picos, online/offline (`device_status`), Akku, RSSI, letzte Nachricht, offene Platzhalter
 2. Messreihe live, filterbar nach `device_id` und `run_id`
 3. Auswertung: Ergebnisse pro Messreihe, Vergleich MQTT ↔ SD
-4. Pipeline-Gesundheit: Durchsatz, Fehler, Latenzen, Log-Meldungen je Level, Verbindungen des Ingestors (`ingest_connections`)
+4. Pipeline-Gesundheit: Durchsatz, Fehler, Latenzen, Log-Meldungen je Level, Verbindungen des Ingestors (`ingest_connections`); umgesetzt als `infra/grafana/dashboards/pipeline-gesundheit.json` (ADR 0005, C1)
 5. Zeitsynchronisation: Drift pro Pico aus `tele.ntp.last_corr`
 
 **Annotationen:** Die Tabelle `annotations` wird per SQL-Abfrage als Markierung in Zeitreihen-Diagrammen angezeigt. Die korrigierte Zeit ist über die View mit `clock_corrections` abrufbar.
@@ -376,7 +376,9 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | Pico offline | Broker (Last Will) bzw. Pipeline | `device_status` = `offline` (sofort); zusätzlich ausbleibende Daten in `telemetry` („No data“), falls die Verbindung hängt, ohne dass der Broker sie trennt |
 | Datenlücken in einer laufenden Messreihe | Pipeline | Lücken in `measurements.seq` |
 | Messreihe ohne empfangenes Ende | Pipeline | `runs_current.effective_state` = `overdue` bzw. `aborted` |
-| Fehler in einem Pipeline-Dienst (**ADR 0004**) | Pipeline-Dienste | Zuwachs von `log_messages_total` mit `level` = `ERROR` bzw. `CRITICAL` |
+| Fehler in einem Pipeline-Dienst (**ADR 0004**) | Pipeline-Dienste | Zuwachs von `pipeline_log_messages_total` mit `level` = `ERROR` bzw. `CRITICAL` |
+| Verzug der Verarbeitung (**ADR 0005**) | Pipeline | `processing_backlog` per SQL **und** `pipeline_processing_backlog_oldest_seconds`, getrennt nach `source` (MQTT > 2 min, SD > 30 min, Startwerte) |
+| Verarbeitung angehalten (**ADR 0005**) | `processor` | `pipeline_processing_halted` = 1 |
 
 ## 8. Betrieb
 
@@ -393,14 +395,30 @@ Der gesamte Stack läuft mit Docker Compose:
 | `processor` | Verarbeitung |
 | `evaluator` | Auswertungs-Service |
 | `grafana` | Visualisierung |
-| `prometheus` | Metriken der Services |
+| `prometheus` | Metriken der Services, Aufbewahrung 90 Tage (ADR 0005) |
 
 - Ingestor, Importer, Verarbeitung und Auswertung nutzen dasselbe Image mit unterschiedlichem Startbefehl.
 - chrony läuft direkt auf dem Host.
 - Grafana-Dashboards und Datasources werden per Provisioning aus dem Repo geladen.
 - Zugangsdaten stehen in `.env` (nicht im Git), eine Vorlage in `.env.example`.
-- **(angepasst durch ADR 0004)** Konfiguration in drei Teilen: Einstellungen der Pipeline (u. a. `LOG_LEVEL`, `LOG_LEVEL_LIBS`) als Konstanten in `src/pipeline/common/config_pipeline.py` (Änderung erfordert einen neuen Build); Netzwerk (alle Hosts und Ports, `METRICS_PORT`) und DB-Zugangsdaten getrennt als Umgebungsvariablen ([ADR 0004, E2](adr/0004-logging.md#e2-konfiguration)).
+- **(angepasst durch ADR 0004)** Konfiguration in drei Teilen: Einstellungen der Pipeline (u. a. `LOG_LEVEL`, `LOG_LEVEL_LIBS`) als Konstanten in `src/pipeline/common/config/pipeline.py` (Änderung erfordert einen neuen Build); Netzwerk (alle Hosts und Ports, `METRICS_PORT`, `config/network.py`) und DB-Zugangsdaten (`config/db.py`) getrennt als Umgebungsvariablen ([ADR 0004, E2](adr/0004-logging.md#e2-konfiguration)).
 - **(angepasst durch ADR 0004)** Alle Dienste loggen über den Docker-Treiber `local` mit Rotation: Datenbanken 20 MB × 5, übrige Dienste 10 MB × 3 ([ADR 0004, F](adr/0004-logging.md#f-rotation-der-docker-logs)).
+
+### Befehle für Entwicklung und Betrieb
+
+`tools/dev.py` bündelt die häufigen Schritte, gleich unter macOS, Linux und Windows (nativ, ohne WSL); Aufruf `uv run tools/dev.py <befehl>`, Übersicht mit `--help`.
+
+| Befehl | macht |
+|---|---|
+| `build` | Image bauen; braucht `GITHUB_TOKEN` in der Umgebung (sonst Abbruch mit Hinweis), setzt `GIT_COMMIT` aus `git describe --always --dirty` (Bauen mit offenen Änderungen erlaubt, Version trägt dann `-dirty`) |
+| `up` | Infrastruktur starten (DBs, Broker, Grafana, Prometheus) und auf `healthy` warten |
+| `migrate` | `migrate` im Container ausführen |
+| `down` | alle Container stoppen und entfernen, Volumes bleiben |
+| `reset-raw-db` | `db-raw` samt Volume löschen, neu starten, migrieren; mit Rückfrage (`--yes` ohne) |
+| `check` | `ruff check`, `ruff format --check`, `ty check`, `pytest` |
+| `backup`, `restore` | Platzhalter, noch nicht umgesetzt |
+
+Verworfen: `make` (unter Windows nicht vorhanden, Shell-Befehle), `just` (Befehle je System doppelt), poethepoet (zusätzliche Abhängigkeit, Logik trotzdem in Python), getrennte `.sh`/`.ps1`-Skripte. `.gitattributes` erzwingt LF-Zeilenenden, damit Dateien fürs Linux-Image unter Windows nicht mit CRLF ausgecheckt werden.
 
 ### Migrationen
 
@@ -429,7 +447,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 ├── docs/                    Architektur, ADRs, Diagramme
 ├── schemas/v3/             JSON-Kopie des Nachrichtenschemas (Vertrag Pico ↔ Pipeline, v = 2), erzeugt im Schema-Repo
 ├── src/pipeline/
-│   ├── common/              Modelle, DB-Zugriff, Konfiguration (config_pipeline.py), Logging, Metriken
+│   ├── common/              Modelle, DB-Zugriff (db.py), Konfiguration (config/), Logging (log.py), Metriken
 │   ├── migrate/             Migrationsskript (Bootstrap + SQL-Migrationen)
 │   ├── ingest_mqtt/         MQTT-Ingestor
 │   ├── sd_import/           SD-Importer
@@ -439,6 +457,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 ├── db/raw/                  bootstrap.sql + migrations/ der Rohdaten-DB, wird ins Image kopiert
 ├── db/results/              bootstrap.sql + migrations/ der Ergebnis-DB, wird ins Image kopiert
 ├── infra/                   mosquitto, grafana, prometheus, chrony, docker
+├── tools/                   dev.py: Befehle für Entwicklung und Betrieb (uv run tools/dev.py …)
 ├── simulator/               simulierte Picos für Entwicklung und Tests
 ├── tests/                   unit, integration, fixtures
 ├── notebooks/               Exploration und Diagramme für die Thesis
@@ -449,6 +468,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 
 - Offene Punkte des Ingests: siehe [ADR 0003](adr/0003-ingest-elt.md#offene-punkte)
 - Offene Punkte des Loggings: siehe [ADR 0004](adr/0004-logging.md#offene-punkte)
+- Offene Punkte der Metriken: siehe [ADR 0005](adr/0005-metriken.md#offene-punkte)
 - Datenbankschema der Ergebnis-DB ausarbeiten, inkl. Umrechnung der TCS3448-Rohcounts
 - Rollen der Ergebnis-DB festlegen; bis dahin melden sich Dienste und Grafana dort als Superuser an
 - Integrationstest für `pipeline.migrate`

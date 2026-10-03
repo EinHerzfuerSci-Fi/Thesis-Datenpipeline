@@ -34,6 +34,10 @@ x-pipeline: &pipeline
   build:
     context: .
     dockerfile: infra/docker/Dockerfile
+    # Git-Stand im Image: vor dem Build GIT_COMMIT=$(git describe --always --dirty) setzen,
+    # sonst steht in der Version "unknown" (ADR 0004).
+    args:
+      GIT_COMMIT: ${GIT_COMMIT:-unknown}
     secrets:
       - github_token
   image: thesis-datenpipeline:latest
@@ -136,6 +140,12 @@ services:
     image: prom/prometheus:v3.15.0
     restart: unless-stopped
     logging: *logging
+    # Ersetzt die Standardargumente des Images, daher config.file und tsdb.path
+    # wiederholt; Aufbewahrung 90 Tage (ADR 0005).
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=90d
     ports:
       - "127.0.0.1:9090:9090"
     volumes:

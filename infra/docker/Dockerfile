@@ -50,3 +50,8 @@ ENV PATH="/app/.venv/bin:${PATH}" \
 
 WORKDIR /app
 USER pipeline
+
+# Git-Stand für pipeline_version(), z. B. GIT_COMMIT=$(git describe --always --dirty);
+# steht am Ende, damit ein neuer Commit nur diese Schicht neu baut.
+ARG GIT_COMMIT=unknown
+ENV PIPELINE_GIT_COMMIT=${GIT_COMMIT}

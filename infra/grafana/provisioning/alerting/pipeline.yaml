@@ -1,0 +1,246 @@
+# Alarmregeln der Pipeline (ADR 0004, ADR 0005). Erzeugt; Schwellen für den Verzug
+# sind Startwerte: MQTT 2 min, SD 30 min. Ohne Kontaktpunkt erscheinen die Alarme nur
+# in Grafana (Alerting → Alert rules).
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: "pipeline"
+    folder: "Thesis"
+    interval: "1m"
+    rules:
+      - uid: "verzug-mqtt-db"
+        title: "Verzug MQTT (DB)"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "rohdaten"
+            model:
+              refId: "A"
+              rawSql: "SELECT COALESCE(EXTRACT(EPOCH FROM max(now() - ts_received)), 0) AS aelteste_s\nFROM processing_backlog WHERE source = 'mqtt'"
+              format: "table"
+              rawQuery: true
+              editorMode: "code"
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 120
+        dashboardUid: "pipeline-gesundheit"
+        panelId: 13
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "1m"
+        annotations:
+          summary: "Älteste unverarbeitete MQTT-Nachricht ist älter als 2 min (processing_backlog)."
+        labels:
+          bereich: "pipeline"
+      - uid: "verzug-sd-db"
+        title: "Verzug SD (DB)"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "rohdaten"
+            model:
+              refId: "A"
+              rawSql: "SELECT COALESCE(EXTRACT(EPOCH FROM max(now() - ts_received)), 0) AS aelteste_s\nFROM processing_backlog WHERE source = 'sd'"
+              format: "table"
+              rawQuery: true
+              editorMode: "code"
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 1800
+        dashboardUid: "pipeline-gesundheit"
+        panelId: 13
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "1m"
+        annotations:
+          summary: "Älteste unverarbeitete SD-Zeile ist älter als 30 min (processing_backlog)."
+        labels:
+          bereich: "pipeline"
+      - uid: "verzug-mqtt-prom"
+        title: "Verzug MQTT (Prometheus)"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "A"
+              expr: "max(pipeline_processing_backlog_oldest_seconds{source=\"mqtt\"})"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 120
+        dashboardUid: "pipeline-gesundheit"
+        panelId: 11
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "1m"
+        annotations:
+          summary: "Älteste unverarbeitete MQTT-Nachricht ist älter als 2 min (Gauge aus processor)."
+        labels:
+          bereich: "pipeline"
+      - uid: "verzug-sd-prom"
+        title: "Verzug SD (Prometheus)"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "A"
+              expr: "max(pipeline_processing_backlog_oldest_seconds{source=\"sd\"})"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 1800
+        dashboardUid: "pipeline-gesundheit"
+        panelId: 11
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "1m"
+        annotations:
+          summary: "Älteste unverarbeitete SD-Zeile ist älter als 30 min (Gauge aus processor)."
+        labels:
+          bereich: "pipeline"
+      - uid: "fehler-pipeline-dienst"
+        title: "Fehler in einem Pipeline-Dienst"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "A"
+              expr: "sum by (instance) (increase(pipeline_log_messages_total{level=~\"ERROR|CRITICAL\"}[5m]))"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 0
+        dashboardUid: "pipeline-gesundheit"
+        panelId: 4
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "0s"
+        annotations:
+          summary: "{{ index .Labels \"instance\" }} hat ERROR- oder CRITICAL-Meldungen geloggt (docker logs)."
+        labels:
+          bereich: "pipeline"
+      - uid: "verarbeitung-angehalten"
+        title: "Verarbeitung angehalten"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "A"
+              expr: "max(pipeline_processing_halted)"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 0
+        dashboardUid: "pipeline-gesundheit"
+        panelId: 16
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "0s"
+        annotations:
+          summary: "processor hat nach einem Trigger-Fehler angehalten (ADR 0003, B5)."
+        labels:
+          bereich: "pipeline"

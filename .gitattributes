@@ -1,0 +1,7 @@
+# Zeilenenden immer LF, auch unter Windows: SQL, Dockerfile, YAML und Skripte landen im
+# Linux-Image bzw. werden dort gelesen.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.parquet binary

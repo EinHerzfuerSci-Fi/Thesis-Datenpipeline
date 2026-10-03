@@ -53,7 +53,7 @@ SD ───→ sd-importer ──┘                                  └──
 **Aufwand:** Mapping, Fachlogik, MQTT-Anbindung und Dateihandling sind in beiden Varianten gleich. ETL kostet zusätzlich die Rennfestigkeit zweier Schreiber (wenige, schwer testbare Stellen), ELT zusätzlich viele einzeln einfache Bausteine (Verarbeitungsstand, zweistufiger SD-Import, Rechte, Verzugs-Metrik) und den Umbau von ADR 0001/0002.
 
 **Folgen:**
-- Der Verzug von `processor` (älteste unverarbeitete Nachricht) wird überwacht und in Grafana alarmiert.
+- Der Verzug von `processor` (älteste unverarbeitete Nachricht) wird überwacht und in Grafana alarmiert. Umgesetzt in [ADR 0005](0005-metriken.md#a4-verzug): Gauges aus `processor` und SQL-Alarm, getrennt nach `source`.
 - „Der Ingestor“ in ADR 0001/0002 heißt jetzt, je nach Aufgabe, MQTT-Ingest bzw. SD-Importer (Anlanden) oder `processor` (alles andere).
 
 ---

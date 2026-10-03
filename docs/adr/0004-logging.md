@@ -15,12 +15,12 @@ Nicht gemeint ist die Tabelle `logs`: Sie enthält die Log-Meldungen der Picos (
 | Fehler einzelner Nachrichten | nur `raw_processing` und Metriken, keine Log-Zeile |
 | Unerwartete Ausnahme | `result = error`, `error_code` = voll qualifizierte Ausnahmeklasse, dazu ERROR mit Stacktrace |
 | Tracing | keins; Kennungen (`raw_id`, `import_id`, …) stehen in den Log-Zeilen |
-| Ziel | stdout → Docker; in Grafana nur der Zähler `log_messages_total{level}` |
+| Ziel | stdout → Docker; in Grafana nur der Zähler `pipeline_log_messages_total{level}` |
 | Format | JSON pro Zeile, Standardbibliothek mit eigenem Formatter, Kontext per `contextvars` |
 | Felder | `ts`, `level`, `service`, `logger`, `msg`, `exc`, `exc_type`, alles Mitgegebene unter `ctx` |
 | Levels | CRITICAL = Dienst hält an; DB weg: WARNING, nach 3 min ERROR, Erholung INFO |
 | Bibliotheken | eigenes Level `LOG_LEVEL_LIBS`; paho-mqtt angebunden |
-| Konfiguration | Konstanten in `src/pipeline/common/config_pipeline.py`; Netzwerk und DB-Zugangsdaten getrennt per Umgebungsvariablen |
+| Konfiguration | Unterpaket `src/pipeline/common/config/`: Konstanten in `pipeline.py`; Netzwerk (`network.py`) und DB-Zugangsdaten (`db.py`) getrennt per Umgebungsvariablen; Verbindungsaufbau in `common/db.py` |
 | Rotation | Docker-Treiber `local` für alle Dienste: DB 20 MB × 5, übrige 10 MB × 3 |
 | Ingest in der DB | `imports.error` für `failed`; neue Tabelle `ingest_events` mit Verbindungs- und Prozessereignissen des `ingestor`, Intervalle per View |
 | Aufbewahrung | Logs flüchtig; was die Thesis dauerhaft braucht, steht in der DB |
@@ -78,7 +78,7 @@ Für eine Nachricht über alle Dienste hinweg ist `raw_id` die Kennung: eindeuti
 
 ### B2. stdout und ein Zähler in Prometheus
 
-Die Dienste schreiben auf stdout, Docker speichert (F). Ein `logging.Handler` zählt jede Meldung je Level im Prometheus-Zähler `log_messages_total{level}`; den Dienst unterscheidet Prometheus über das Scrape-Ziel. Grafana alarmiert auf ERROR und CRITICAL.
+Die Dienste schreiben auf stdout, Docker speichert (F). Ein `logging.Handler` zählt jede Meldung je Level im Prometheus-Zähler `pipeline_log_messages_total{level}`; den Dienst unterscheidet Prometheus über das Scrape-Ziel. Grafana alarmiert auf ERROR und CRITICAL.
 
 | Variante | Tradeoff |
 |---|---|
@@ -124,7 +124,7 @@ Immer JSON, auch lokal; kein Umschalter.
 | `exc_type` | voll qualifizierte Klasse der äußersten Ausnahme, inkl. `builtins.` |
 | `ctx` | alles, was der Code mitgibt: Kennungen aus `contextvars` und Werte per `extra=` |
 
-Feldnamen in `ctx` folgen den DB-Spalten (`raw_id`, `import_id`, `device_id`, `boot_id`, `run_id`, `ingest_run_id`). Die Version (Paketversion + Git-Commit, wie `processor_version`) steht nur in der Startmeldung.
+Feldnamen in `ctx` folgen den DB-Spalten (`raw_id`, `import_id`, `device_id`, `boot_id`, `run_id`, `ingest_run_id`). Die Version steht nur in der Startmeldung: `pipeline_version()` liefert Paketversion + Git-Stand, z. B. `0.1.0+a1e1dc3` (`-dirty` bei nicht committeten Änderungen). Im Image kommt der Git-Stand aus dem Build-Argument `GIT_COMMIT` (`compose.yaml` reicht `${GIT_COMMIT:-unknown}` durch; vor dem Build `GIT_COMMIT=$(git describe --always --dirty)` setzen; `uv run tools/dev.py build` erledigt das), lokal aus `git describe`; sonst `unknown`.
 
 Beispiel:
 
@@ -149,7 +149,7 @@ Unabhängig davon verbietet die Standardbibliothek `extra`-Schlüssel, die `LogR
 log.info("SD-Import abgeschlossen", extra={"status": "complete"})
 ```
 
-`msg` enthält keine variablen Teile (keine f-Strings, kein `%`), Werte stehen in `extra`. ruff kann das mit den Regeln `G` (z. B. G004) prüfen.
+`msg` enthält keine variablen Teile (keine f-Strings, kein `%`), Werte stehen in `extra`. ruff prüft das mit den Regeln `G` (in `pyproject.toml` aktiv), u. a. G002/G004 (`%`, f-String im Log-Aufruf) und G101 (`extra`-Schlüssel, der ein `LogRecord`-Attribut überschreibt).
 
 ---
 
@@ -238,26 +238,38 @@ Eine Funktion, die jedes `__main__` als Erstes aufruft (auch `migrate`; dessen `
 
 - den JSON-Formatter auf **stdout** (`StreamHandler` schreibt sonst auf stderr),
 - die Levels aus `LOG_LEVEL` und `LOG_LEVEL_LIBS`,
-- den Filter, der die Kennungen aus `contextvars` in `ctx` schreibt,
+- das Einsammeln der Kennungen für `ctx`: der Formatter liest sie beim Schreiben jeder Zeile aus `contextvars` (`log_context()`, pro Nachricht, Import usw.) und aus einem prozessweiten Kontext (`bind_process_context()`, z. B. `ingest_run_id`; gilt auch in Threads, die den `contextvars`-Kontext nicht erben),
 - die Ableitung von `service`,
-- den Zähler `log_messages_total{level}`,
+- den Zähler `pipeline_log_messages_total{level}`,
 - `sys.excepthook` und `threading.excepthook` (unbehandelte Ausnahmen, auch im Netzwerk-Thread von paho) sowie `logging.captureWarnings(True)`, damit auch diese Ausgaben JSON sind.
 
 ### E2. Konfiguration
 
+Unterpaket `src/pipeline/common/config/`:
+
 | Was | Wo | Mechanismus |
 |---|---|---|
-| Einstellungen der Pipeline, u. a. `LOG_LEVEL`, `LOG_LEVEL_LIBS`, Schwelle für den DB-Ausfall (3 min) | `src/pipeline/common/config_pipeline.py` | Konstanten |
-| Netzwerk: `MQTT_HOST`, `MQTT_PORT`, `RAW_DB_HOST`, `RAW_DB_PORT`, `RESULTS_DB_HOST`, `RESULTS_DB_PORT`, `METRICS_PORT` | `compose.yaml` bzw. Umgebung | Umgebungsvariablen |
-| DB-Zugangsdaten: Name, Benutzer, Passwort je DB und Rolle | `.env` bzw. Umgebung | Umgebungsvariablen, Passwörter als `SecretStr` |
+| Einstellungen der Pipeline, u. a. `LOG_LEVEL`, `LOG_LEVEL_LIBS`, Schwelle für den DB-Ausfall (3 min) | `config/pipeline.py` | Konstanten |
+| Netzwerk: `MQTT_HOST`, `MQTT_PORT`, `RAW_DB_HOST`, `RAW_DB_PORT`, `RESULTS_DB_HOST`, `RESULTS_DB_PORT`, `METRICS_PORT` | `config/network.py`, eine Klasse `NetworkSettings` | Umgebungsvariablen aus `compose.yaml`; Standardwerte für den lokalen Start (`localhost`, Port-Freigaben aus `compose.yaml`) |
+| DB-Zugangsdaten: Name, Benutzer, Passwort | `config/db.py`, je DB eine Klasse: `RawDbSettings` (`RAW_DB_*`), `ResultsDbSettings` (`RESULTS_DB_*`) | Umgebungsvariablen bzw. `.env`, Passwörter als `SecretStr` |
+| Passwörter aller Rollen (nur `migrate`) | `pipeline.migrate`: `MigrateRawDbSettings`, `MigrateResultsDbSettings` (Unterklassen) | wie oben |
+
+`config.load()` lädt eine Settings-Klasse; Fehlermeldungen nennen nur die Namen fehlender oder ungültiger Variablen, nie die Werte. Verbunden wird über `common/db.py`: `connect(network, db, …)` nimmt Host und Port aus `NetworkSettings`, Name und Rolle aus der DB-Klasse; `migrate` ersetzt die Rolle für Bootstrap und Migrationen. Die Namen der Umgebungsvariablen sind unverändert.
+
+`user`/`password` bedeuten je Dienst die eigene Rolle (`RAW_DB_USER=processor` …), nur in `migrate` den Superuser des Containers (wie in `compose.yaml`).
 
 | Teilfrage | Gewählt | Verworfen |
 |---|---|---|
 | Einstellungen der Pipeline | Konstanten im Code: nachvollziehbar im Git; jede Änderung braucht einen neuen Build des Images (`src/` wird ins Image installiert) | Settings-Modul mit Standardwerten, überschreibbar per Umgebung; Python-Datei als Volume |
 | Netzwerk | Umgebungsvariablen: Hosts und Ports stehen dort, wo das Netzwerk definiert ist; lokal einfach auf `localhost` umzustellen | Python-Datei (lokaler Start bräuchte Codeänderung) |
 | DB-Host und -Port | bei der Netzwerk-Konfiguration: alle Adressen an einer Stelle, Zugangsdaten klar abgegrenzt | zusammen mit den Zugangsdaten (wie bisher in `pipeline.migrate`) |
+| Ablage | Unterpaket `common/config/` mit `pipeline.py`, `network.py`, `db.py` | je Bereich eine Datei `config_*.py`; eine Datei für alles aus der Umgebung; Basisklassen in `common/`, konkrete Settings in jedem Dienst |
+| Schnitt Netzwerk | eine Klasse für alle Hosts und Ports, mit Standardwerten. Folge: Fehlt eine Variable in `compose.yaml`, scheitert der Dienst an `localhost` statt mit einem Konfigurationsfehler | eine Klasse pro Ziel (MQTT, Rohdaten-DB, Ergebnis-DB, Metriken) |
+| Schnitt DB | je DB eine Klasse (Ausnahme vom Schnitt pro Bereich): Jede Klasse prüft vollständig, `migrate` und die Dienste laden nur, was sie brauchen | eine Klasse für beide DBs mit optionalen Feldern der Ergebnis-DB (Fehler erst beim Verbinden); alles Pflicht und `RESULTS_DB_*` auch an `migrate` |
+| Passwörter der Rollen | bleiben in `pipeline.migrate`: Nur `migrate` sieht sie | in `common/` (jeder Dienst könnte alle laden) |
+| Verbindungsaufbau | eine Funktion `connect()` in `common/db.py` | jeder Dienst baut selbst |
 
-Die Datei liegt im Paket, weil nur `src/pipeline/` ins Image gelangt. Konstanten, die Pfade im Container betreffen (Inbox, Archiv des SD-Importers), müssen zu den Volumes in `compose.yaml` passen.
+Die Dateien liegen im Paket, weil nur `src/pipeline/` ins Image gelangt. Konstanten, die Pfade im Container betreffen (Inbox, Archiv des SD-Importers), müssen zu den Volumes in `compose.yaml` passen.
 
 ---
 
@@ -348,20 +360,18 @@ Annahme: Es läuft immer nur ein `ingestor`.
 
 - **Logs sind flüchtig:** Sie leben, solange die Rotation reicht. Mit A1 stehen fast nur Dienstereignisse darin; 30 MB reichen lange. Was die Thesis dauerhaft braucht, steht in `raw_processing`, `imports`, `ingest_events`. Log-Ausschnitte als Beleg müssen von Hand gesichert werden (`docker logs <dienst> > datei.jsonl`).
 - **Keine Geheimnisse im Log:** Passwörter bleiben `SecretStr`; Konfiguration wird beim Start nur so ausgegeben. Fehlermeldungen von pydantic-settings nennen nur die Namen fehlender Einstellungen, nicht die Werte (wie bisher in `pipeline.migrate`).
+- **Mindestlänge für Passwörter:** Alle DB-Passwörter (`RAW_DB_*PASSWORD`, `RESULTS_DB_*PASSWORD`) brauchen mindestens 6 Zeichen (`Password` in `common/config/db.py`). Sonst würde eine leere Variable, etwa aus `.env.example`, beim Bootstrap das Passwort der Rolle löschen, und die Rolle könnte sich nicht mehr anmelden. `load()` bricht mit Name und Grund ab (z. B. `RAW_DB_PASSWORD (mindestens 6 Zeichen)`), ohne die DB anzufassen.
 
 ---
 
 ## Anforderungen an die Umsetzung
 
 - **SIGTERM-Handler** in allen Diensten: `docker compose stop` schickt SIGTERM, Python beendet sich sonst ohne Aufräumen. Ohne Handler fehlt das `stop`-Ereignis, und jeder normale Stopp sähe in `ingest_events` wie ein Absturz aus. Docker wartet standardmäßig 10 s bis SIGKILL.
-- **`contextvars` und Threads:** Ein neuer Thread erbt den Kontext nicht. Den Kontext setzt der Thread, der loggt (paho-Callbacks laufen im Netzwerk-Thread von paho).
+- **`contextvars` und Threads:** Ein neuer Thread erbt den Kontext von `log_context()` nicht. Den Kontext setzt der Thread, der loggt (paho-Callbacks laufen im Netzwerk-Thread von paho); Felder für den ganzen Prozess über `bind_process_context()`.
 - **Ereignisse aus paho-Callbacks:** `on_connect`/`on_disconnect` schreiben `ingest_events`; das hängt mit der offenen Nebenläufigkeit des `ingestor` zusammen ([ADR 0003, offene Punkte](0003-ingest-elt.md#offene-punkte)).
-- **Prometheus:** In `infra/prometheus/prometheus.yml` fehlt das Ziel `processor:8000`.
-- **`pipeline.migrate`:** Umstellen auf die gemeinsame Einrichtung; `DbSettings` ohne Host und Port (E2).
 
 ## Offene Punkte
 
-- Ort der DB-Settings in `common/` (heute in `pipeline.migrate`, gebraucht von allen Diensten mit jeweils eigener Rolle) und Name des Moduls der gemeinsamen Einrichtung (z. B. `common/log.py`).
-- Weitere Prometheus-Metriken im Einzelnen (Namen, Labels, Histogramm-Grenzen), z. B. Neuverbindungen zum Broker und zur DB.
-- Umgesetzt (2026-10-02, direkt in den bestehenden Migrationen nach ADR 0001, E1): `imports.error` und `ingest_events` in `002`, View `ingest_connections` in `005`, `INSERT` für `ingestor` in `006`; Rotation in `compose.yaml`. Noch nicht angepasst: `prometheus.yml` und Code.
-- **Namen** `ingest_events`, `ingest_connections`, `end_kind`, `end_before`, `end_after`, `log_messages_total`, `ctx`, `exc_type` sind Vorschläge.
+- Weitere Prometheus-Metriken: festgelegt in [ADR 0005](0005-metriken.md); der Zähler heißt dort `pipeline_log_messages_total`.
+- Umgesetzt (2026-10-02, direkt in den bestehenden Migrationen nach ADR 0001, E1): `imports.error` und `ingest_events` in `002`, View `ingest_connections` in `005`, `INSERT` für `ingestor` in `006`; Rotation in `compose.yaml`; Scrape-Ziel `processor:8000` in `prometheus.yml`. Code: `src/pipeline/common/log.py` (`setup_logging()`, `JsonFormatter`, `log_context()`, `bind_process_context()`, `exception_type_name()`, `Outage` für D3, Zähler `pipeline_log_messages_total`), `common/config/` (`pipeline.py`, `network.py`, `db.py`, `load()`), `common/db.py` (`connect()`), `version.py`; `pipeline.migrate` umgestellt (Logging, Settings, Verbindungen); Tests in `tests/unit/test_log.py` und `tests/unit/test_config.py`. Die Teile in den Diensten (Ereignisse aus D2, `ingest_events`, SIGTERM, `enable_logger()` für paho) kommen mit deren Implementierung.
+- **Namen** `ingest_events`, `ingest_connections`, `end_kind`, `end_before`, `end_after`, `ctx`, `exc_type`, `stack` (Aufrufstapel bei `stack_info=True`), Modul `common/log.py` sind Vorschläge.

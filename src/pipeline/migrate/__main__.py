@@ -7,6 +7,9 @@ from typing import Annotated
 import psycopg
 import typer
 
+from pipeline.common.config import ConfigError
+from pipeline.common.log import setup_logging
+from pipeline.common.version import pipeline_version
 from pipeline.migrate import MigrationError, Target, run
 
 log = logging.getLogger("pipeline.migrate")
@@ -23,13 +26,21 @@ def main(
     ] = Path("db"),
 ) -> None:
     """Bootstrap und Migrationen für eine Datenbank ausführen."""
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    setup_logging()
+    log.info(
+        "Dienst gestartet",
+        extra={
+            "version": pipeline_version(),
+            "target": target.value,
+            "migrations_dir": str(migrations_dir),
+        },
+    )
     try:
         count = run(target, migrations_dir)
-    except (MigrationError, psycopg.Error) as exc:
-        log.exception("Abbruch")
+    except (ConfigError, MigrationError, psycopg.Error) as exc:
+        log.critical("Abbruch", exc_info=True)
         raise typer.Exit(code=1) from exc
-    log.info("fertig, %d Migration(en) angewendet", count)
+    log.info("Migrationen fertig", extra={"applied": count})
 
 
 if __name__ == "__main__":
