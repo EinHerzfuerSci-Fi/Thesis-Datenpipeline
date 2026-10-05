@@ -190,7 +190,7 @@ Der Ingest folgt ELT ([ADR 0003](adr/0003-ingest-elt.md)): Die Ingest-Dienste si
 - Abonniert `thesis/+/#`, dadurch funktionieren neue Picos ohne Konfiguration; das Abo umfasst auch `thesis/all/cmd` und `thesis/laptop/#`.
 - Schreibt jede empfangene Nachricht unverändert in `raw_messages`, mit `topic`, `source = mqtt`, `ts_received`, `mqtt_dup`, `mqtt_retained` und ggf. `decode_note`.
 - **(angepasst durch ADR 0004)** Schreibt eigene Ereignisse in `ingest_events`: Start und Stopp des Prozesses, Verbindung zum Broker hergestellt (mit `session_present`) bzw. getrennt. Die View `ingest_connections` berechnet daraus die Verbindungsintervalle, inklusive Abstürzen und verlorener Ereignisse ([ADR 0004, G2](adr/0004-logging.md#g2-ingest_events)).
-- Nebenläufigkeit, Bündelung und Bestätigung beim Broker sind noch offen (ADR 0003).
+- Nebenläufigkeit, Bündelung und Bestätigung beim Broker: festgelegt in [ADR 0006](adr/0006-mqtt-ingest.md) (Netzwerk- und Writer-Thread, Micro-Batches, `COPY`, PUBACK nach dem Commit), Umsetzung nach [`plan-mqtt-ingest.md`](plan-mqtt-ingest.md).
 
 **SD-Importer** (`src/pipeline/sd_import/`)
 
@@ -470,6 +470,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 - Offene Punkte des Ingests: siehe [ADR 0003](adr/0003-ingest-elt.md#offene-punkte)
 - Offene Punkte des Loggings: siehe [ADR 0004](adr/0004-logging.md#offene-punkte)
 - Offene Punkte der Metriken: siehe [ADR 0005](adr/0005-metriken.md#offene-punkte)
+- MQTT-Ingest: [ADR 0006](adr/0006-mqtt-ingest.md), Umsetzung nach [Plan](plan-mqtt-ingest.md)
 - Datenbankschema der Ergebnis-DB ausarbeiten, inkl. Umrechnung der TCS3448-Rohcounts
 - Rollen der Ergebnis-DB festlegen; bis dahin melden sich Dienste und Grafana dort als Superuser an
 - Integrationstest für `pipeline.migrate`

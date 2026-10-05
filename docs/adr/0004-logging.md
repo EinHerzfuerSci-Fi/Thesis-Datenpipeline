@@ -178,6 +178,10 @@ log.info("SD-Import abgeschlossen", extra={"status": "complete"})
 | `ingestor` | Neuverbindung mit `session_present = false` (Broker hat die Session verloren, möglicher Datenverlust) | WARNING | |
 | `ingestor` | Verbindung unerwartet getrennt | WARNING | `reason` |
 | `ingestor` | Verbindungsversuch gescheitert | WARNING, jeder Versuch | `reason` |
+| `ingestor` | Trennung beim eigenen Stopp (**ADR 0006**) | INFO | |
+| `ingestor` | Session von anderer Instanz übernommen (Reason Code 142), Dienst beendet sich (**ADR 0006**) | CRITICAL | `reason` |
+| `ingestor` | Ereignis für `ingest_events` nicht schreibbar, verworfen (**ADR 0006**) | ERROR | `event` |
+| `ingestor` | Schema-, Rechte- oder Programmfehler beim Schreiben; nach 5 Versuchen Ende (**ADR 0006**) | ERROR, zuletzt CRITICAL | |
 | `sd-importer` | Datei erkannt | INFO | Dateiname |
 | `sd-importer` | Datei angelandet | INFO | `import_id`, `lines_total` |
 | `sd-importer` | Datei nicht lesbar → `failed` | ERROR | `import_id`, `error` |
@@ -314,7 +318,7 @@ Ereignisse des MQTT-`ingestor`, eine Zeile pro Ereignis, nur `INSERT`. Gemeint i
 | Spalte | Typ | Inhalt |
 |---|---|---|
 | `id` | `bigint generated always as identity` PK | |
-| `ts` | `timestamptz NOT NULL DEFAULT now()` | Zeitpunkt des Schreibens |
+| `ts` | `timestamptz NOT NULL DEFAULT now()` | Zeitpunkt des Ereignisses im `ingestor`, explizit gesetzt (**angepasst durch ADR 0006**, vorher Zeitpunkt des Schreibens); gleiche Uhr wie `raw_messages.ts_received` |
 | `ingest_run_id` | `uuid NOT NULL` | zufällige Kennung pro Prozesslauf, beim Start erzeugt; steht auch im `ctx` jeder Log-Zeile des Laufs |
 | `event` | `text NOT NULL`, `CHECK (event IN ('start','stop','connected','disconnected'))` | |
 | `reason` | `text NULL` | `ReasonCode` von paho als Text bei `connected`/`disconnected` |
@@ -330,7 +334,7 @@ Ereignisse des MQTT-`ingestor`, eine Zeile pro Ereignis, nur `INSERT`. Gemeint i
 |---|---|---|
 | Datenmodell | Ereignisse, nur `INSERT`, Intervalle per View: passt zu den Rechten von `ingestor` und zu Prinzip 3; Absturz und verlorenes Ereignis bleiben unterscheidbar | Intervall-Zeilen mit `UPDATE` beim Trennen (Absturz und verlorenes Ereignis sehen aus wie eine bestehende Verbindung; nachträgliche Änderung) |
 | Umfang | MQTT (`connected`, `disconnected`) und Prozess (`start`, `stop`) | nur MQTT (Abstürze nicht erkennbar); zusätzlich DB-Ausfälle (nur aus einem Puffer nachträglich schreibbar) |
-| Schreiben | direkt, `ts DEFAULT now()`; ist die DB gerade weg, fehlt das Ereignis | Zeit vom `ingestor` + Puffer im Speicher |
+| Schreiben | **(angepasst durch ADR 0006)** über die Queue des Writer-Threads, in der Transaktion des nächsten Batches, `ts` vom `ingestor` im Callback. Gleiche Zeitbasis und Reihenfolge wie `raw_messages.ts_received` (wichtig für `ingest_connections`); ein DB-Ausfall verliert kein Ereignis; ein Absturz verliert höchstens Ereignisse der letzten ≤ 1 s, die View zeigt dann `crash`. `start` schreibt der Hauptthread beim Start, `stop` der Writer nach dem Leeren der Queue | direkt, `ts DEFAULT now()` (ursprüngliche Entscheidung: verliert Ereignisse bei DB-Ausfall, `ts` ist Schreibzeit statt Ereigniszeit); eigener Thread mit zweiter Verbindung (Ereignisse gehen bei DB-Ausfall verloren, zwei Verbindungen setzen denselben Gauge `pipeline_db_connected`); direkt im paho-Callback (blockiert den Netzwerkthread) |
 | Gescheiterte Verbindungsversuche | nicht gespeichert, nur im Log (D2) | eigenes Ereignis `connect_failed` (eine Zeile alle paar Sekunden, solange der Broker weg ist) |
 | `reason` | Text: lesbar | Zahl; beides |
 
@@ -368,7 +372,7 @@ Annahme: Es läuft immer nur ein `ingestor`.
 
 - **SIGTERM-Handler** in allen Diensten: `docker compose stop` schickt SIGTERM, Python beendet sich sonst ohne Aufräumen. Ohne Handler fehlt das `stop`-Ereignis, und jeder normale Stopp sähe in `ingest_events` wie ein Absturz aus. Docker wartet standardmäßig 10 s bis SIGKILL.
 - **`contextvars` und Threads:** Ein neuer Thread erbt den Kontext von `log_context()` nicht. Den Kontext setzt der Thread, der loggt (paho-Callbacks laufen im Netzwerk-Thread von paho); Felder für den ganzen Prozess über `bind_process_context()`.
-- **Ereignisse aus paho-Callbacks:** `on_connect`/`on_disconnect` schreiben `ingest_events`; das hängt mit der offenen Nebenläufigkeit des `ingestor` zusammen ([ADR 0003, offene Punkte](0003-ingest-elt.md#offene-punkte)).
+- **Ereignisse aus paho-Callbacks:** `on_connect`/`on_disconnect` legen das Ereignis mit Zeitstempel in die Queue des Writer-Threads, der es im nächsten Batch schreibt (G2, [ADR 0006](0006-mqtt-ingest.md)).
 
 ## Offene Punkte
 

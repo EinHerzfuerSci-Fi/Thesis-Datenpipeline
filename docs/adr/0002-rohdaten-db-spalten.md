@@ -125,13 +125,13 @@ Hypertable auf `ts_received`, PK `(id, ts_received)`.
 | `ts_received` | `timestamptz` | Zeitspalte |
 | `source` | `text` + `CHECK` | `mqtt` / `sd` |
 | `topic` | `text`, nullable | nur MQTT |
-| `device_id` | `text`, nullable | aus Topic bzw. Inhalt, fehlt bei unlesbaren Nachrichten |
+| `device_id` | `text`, nullable | aus Topic bzw. Inhalt, fehlt bei unlesbaren Nachrichten. **(angepasst durch ADR 0006)** MQTT: nur aus dem Topic und nur bei Topics, die ein Pico sendet; bei Befehlen an einen Pico (`thesis/<dev>/cmd`), `thesis/all/cmd` und `thesis/laptop/…` `NULL`, damit `last_seen` nur Lebenszeichen der Picos zählt |
 | `import_id` | `bigint`, nullable, FK `imports` | nur SD |
 | `line_no` | `integer`, nullable | Zeilennummer in der SD-Datei |
 | `mqtt_dup` | `boolean`, nullable | DUP-Flag des Brokers |
 | `mqtt_retained` | `boolean`, nullable | RETAIN-Flag beim Empfang: `true` = gespeicherte Nachricht, die der Broker beim (Re-)Connect erneut zustellt |
 | `payload` | `text` | Original |
-| `decode_note` | `text`, nullable | **(angepasst durch ADR 0003, vorher `parse_error`)** Vermerk der Ingest-Dienste, welche ungültigen Bytes ersetzt oder entfernt wurden; `NULL` = `payload` ist byte-genau das Original. Das Ergebnis der Verarbeitung steht in `raw_processing` |
+| `decode_note` | `text`, nullable | **(angepasst durch ADR 0003, vorher `parse_error`)** Vermerk der Ingest-Dienste, welche ungültigen Bytes ersetzt oder entfernt wurden; `NULL` = `payload` ist byte-genau das Original. **(angepasst durch ADR 0006)** Lehnt die DB eine Zeile trotzdem ab, speichern die Ingest-Dienste eine Ersatzzeile: `payload` als Base64 der Originalbytes, `device_id` `NULL`, `decode_note` mit Grund und SQLSTATE. Das Ergebnis der Verarbeitung steht in `raw_processing` |
 
 **`payload` als `text`:**
 

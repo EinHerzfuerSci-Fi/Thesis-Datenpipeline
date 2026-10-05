@@ -345,6 +345,6 @@ Vorrang in dieser Reihenfolge. Kommt das Ende später doch noch an, zeigt die Vi
 - **`processor`:** Bündelung (Transaktion pro Nachricht oder Batch), Reihenfolge der Verarbeitung, Erkennung von `conflict` (Vergleich der geparsten Modelle statt des Payload-Texts), Indizes für die Suche nach der ersten Kopie (voraussichtlich partiell je Schlüsselform).
 - **Weitere Konsistenzregeln** in `raw_processing`, z. B. `(result = 'error') = (error_stage IS NOT NULL)` und `duplicate_of` genau bei `duplicate`/`conflict`.
 - **Auswertung:** Wie sie den „aktuellen Datenstand“ einer Messreihe feststellt, damit ein Neuaufbau oder ein spätes Ende eine erneute Auswertung auslöst (Entwurf der Ergebnis-DB).
-- **MQTT-Ingest:** Nebenläufigkeit (Queue + Writer-Thread oder direkt in `on_message`), Bestätigung nach Commit (`manual_ack`, feste Client-ID, persistente Session), Mosquitto `max_queued_messages` (Standard 1000 pro Client).
+- **MQTT-Ingest:** Nebenläufigkeit, Bestätigung nach Commit, Broker-Konfiguration: festgelegt in [ADR 0006](0006-mqtt-ingest.md), Umsetzung nach [`plan-mqtt-ingest.md`](../plan-mqtt-ingest.md).
 - **SD-Importer:** Erkennung neuer Dateien (watchdog-Events oder Polling, wann ist eine Datei fertig kopiert), Reihenfolge von Archiv, DB-Transaktion und Löschen aus der Inbox.
 - **Namen** von Tabellen, Views, Spalten, Dienst und Paket (`raw_processing`, `device_notes`, `run_notes`, `processing_backlog`, `processing_anomalies`, `imports_summary`, `runs_current.effective_state`, Dienst `processor`, Paket `src/pipeline/processing/`) sind Vorschläge.

@@ -53,7 +53,8 @@ Jeder Label-Wert ist eine eigene Zeitreihe. Ausgeschlossen sind Labels, deren We
 
 | Grenzen | Metriken |
 |---|---|
-| 1 ms … 1 s | Dauer pro Nachricht, Empfang bis Commit |
+| 1 ms … 1 s | Dauer pro Nachricht (`processor`) |
+| 1 ms … 10 s | Empfang bis Commit im `ingestor` (**angepasst durch ADR 0006**: mit 1 s Batching liegt fast jede Nachricht über 0,1 s, ein DB-Ausfall über 1 s) |
 | 0,1 s … 1 h | Lag Empfang → verarbeitet |
 | 1 s … 30 min | Dauer pro SD-Datei, pro Auswertung |
 
@@ -116,7 +117,13 @@ Prometheus setzt selbst `job` und `instance` (z. B. `processor:8000`). Die Stand
 | `pipeline_mqtt_reconnects_total` | Counter | – | Neuverbindungen |
 | `pipeline_mqtt_sessions_lost_total` | Counter | – | Neuverbindung mit `session_present = false` |
 
-Kommt eine Queue mit Writer-Thread (ADR 0003, offen), zusätzlich ein Gauge für ihren Füllstand.
+**(angepasst durch ADR 0006)** Mit Queue und Writer-Thread zusätzlich:
+
+| Metrik | Typ | Labels | Zweck |
+|---|---|---|---|
+| `pipeline_mqtt_queue_messages` | Gauge | – | Füllstand der Queue |
+| `pipeline_mqtt_batch_messages` | Histogram (1 … 1000) | – | Nachrichten pro Batch; zeigt, ob bei Rückstau volle Batches entstehen |
+| `pipeline_mqtt_unacked_oldest_seconds` | Gauge | – | Alter der ältesten empfangenen, noch nicht bestätigten Nachricht; wächst, wenn der Writer hängt oder die DB weg ist |
 
 ### B3. `sd-importer`
 
@@ -179,6 +186,11 @@ Panels zu Diensten, die es noch nicht gibt, bleiben leer.
 | Verzug SD (Prometheus) | `pipeline_processing_backlog_oldest_seconds{source="sd"}` | > 1800 s | 1 min |
 | Fehler in einem Pipeline-Dienst | `increase(pipeline_log_messages_total{level=~"ERROR\|CRITICAL"}[5m])` je `instance` | > 0 | sofort |
 | Verarbeitung angehalten | `pipeline_processing_halted` | > 0 | sofort |
+| Ingestor nicht erreichbar (**ADR 0006**) | `up{job="pipeline", instance="ingestor:8000"}` | == 0 | 2 min |
+| Ingestor ohne Broker (**ADR 0006**) | `pipeline_mqtt_connected` | == 0 | 2 min |
+| Ingestor bestätigt nicht (**ADR 0006**) | `pipeline_mqtt_unacked_oldest_seconds` | > 60 s | 1 min |
+
+**(angepasst durch ADR 0006)** Die drei Regeln für den Ingestor schließen eine Lücke: Der Verzugs-Alarm sieht nur Nachrichten, die schon in `raw_messages` stehen; steht oder hängt der Ingestor, bleibt `processing_backlog` leer. Sie werden mit dem Ingestor umgesetzt (Plan, Schritt 8), vorher löste die erste dauernd aus.
 
 - Fehlen Daten (Metrik noch nicht vorhanden), ist der Zustand `OK` (`noDataState`); scheitert eine Abfrage (z. B. DB weg), `Error`.
 - Ohne Kontaktpunkt erscheinen die Alarme nur in Grafana.
@@ -190,7 +202,7 @@ Panels zu Diensten, die es noch nicht gibt, bleiben leer.
 
 - **Startwerte der Verzugs-Schwellen** (2 min / 30 min) prüfen, sobald `processor` läuft.
 - **Intervall**, in dem `processor` die View für die Gauges abfragt.
-- **Alarm auf `up == 0`** (Dienst nicht erreichbar) ist nicht festgelegt; er würde heute dauernd auslösen, weil die Dienste noch fehlen.
+- **Alarm auf `up == 0`** (Dienst nicht erreichbar) für die übrigen Dienste ist nicht festgelegt; er würde heute dauernd auslösen, weil die Dienste noch fehlen. Für den Ingestor festgelegt in C2 (ADR 0006).
 - **Kontaktpunkt** für Benachrichtigungen (E-Mail o. ä.).
 - **Umsetzung in den Diensten:** Metriken aus B2–B5, Aufruf von `start_metrics_server(METRICS_PORT)`, `DbOutage` in den Verbindungsschleifen.
 - **Namen** der Metriken sind Vorschläge.

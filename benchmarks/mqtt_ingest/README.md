@@ -1,6 +1,6 @@
 # Benchmarks MQTT-Ingest
 
-Messungen zu [ADR 0003](../../docs/adr/0003-mqtt-ingest.md). Kein Produktivcode: Der
+Messungen zu [ADR 0006](../../docs/adr/0006-mqtt-ingest.md). Kein Produktivcode: Der
 Prototyp schreibt nur `data`-Nachrichten und kennt weder Laufzeit-Logik (`run`, `info`,
 Timeouts) noch Metriken.
 

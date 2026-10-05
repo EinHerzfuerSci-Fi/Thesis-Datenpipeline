@@ -126,4 +126,5 @@ docker compose logs -f --no-log-prefix processor
 ```
 
 Konzept: [`docs/adr/0004-logging.md`](docs/adr/0004-logging.md), Metriken und Alarme:
-[`docs/adr/0005-metriken.md`](docs/adr/0005-metriken.md).
+[`docs/adr/0005-metriken.md`](docs/adr/0005-metriken.md), MQTT-Ingest:
+[`docs/adr/0006-mqtt-ingest.md`](docs/adr/0006-mqtt-ingest.md).
