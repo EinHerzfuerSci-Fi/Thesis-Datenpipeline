@@ -85,7 +85,7 @@ def build_world(
         pico = SimPico(index, seed, config, scheduler, bus, manifest)
         pico.flash = Flash.load(state_dir, pico.dev)
         picos.append(pico)
-    laptop = Laptop(bus, random.Random(f"picosim:{seed}:laptop"), lambda: picos)
+    laptop = Laptop(bus, random.Random(f"picosim:{seed}:laptop"), lambda: picos, manifest)
     return World(scheduler, bus, picos, laptop, manifest, start, state_lock)
 
 
@@ -125,6 +125,7 @@ def run_scenario(
     finally:
         world.close()
     world.manifest.sent = list(world.bus.sent)
+    world.manifest.generated = list(world.bus.generated)
     return world.manifest
 
 
@@ -158,4 +159,5 @@ def listen(
     finally:
         world.close()
     world.manifest.sent = list(world.bus.sent)
+    world.manifest.generated = list(world.bus.generated)
     return world.manifest

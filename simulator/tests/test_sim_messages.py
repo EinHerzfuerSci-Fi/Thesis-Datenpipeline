@@ -1,5 +1,12 @@
-"""Jede erzeugte Nachricht entspricht der Spec und den Regeln aus architecture.md §3."""
+"""Jede erzeugte Nachricht entspricht der Spec und den Regeln aus architecture.md §3.
 
+Geprüft wird, was die Picos erzeugen (``Manifest.generated``), vor den Störungen aus
+``picosim.faults``; Datensätze, die ein simulierter Firmware-Fehler absichtlich falsch
+macht (``expect`` ≠ ``ok``), sind bei den Konsistenzregeln ausgenommen. Die Störungen selbst
+prüft ``test_sim_faults.py``.
+"""
+
+import json
 from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
@@ -17,7 +24,7 @@ def test_messages_match_schema(
     manifest = offline(scenario_name)
     errors = {
         f"{s.topic} #{i}": err
-        for i, s in enumerate(manifest.sent)
+        for i, s in enumerate(manifest.generated)
         if (err := check_schema(s.topic, s.payload))
     }
     assert errors == {}
@@ -73,7 +80,10 @@ def test_run_start_and_end_consistent(offline: Offline, scenario_name: str) -> N
 
 def test_cross_record_rules(offline: Offline, scenario_name: str) -> None:
     """Konsistenzregeln, die das JSON-Schema nicht ausdrücken kann (spec-aenderungen.md #4)."""
-    messages = offline(scenario_name).messages()
+    manifest = offline(scenario_name)
+    messages = [
+        json.loads(s.payload) for s in manifest.generated if s.expect.result == "ok"
+    ]
     roms = {
         (m["dev"], m["boot"]): m["ds18b20"]["rom"] for m in messages if m["k"] == "info"
     }
