@@ -7,6 +7,12 @@ resolution-markers = [
     "sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
+[manifest]
+members = [
+    "picosim",
+    "thesis-datenpipeline",
+]
+
 [[package]]
 name = "annotated-doc"
 version = "0.0.5"
@@ -1395,6 +1401,21 @@ wheels = [
 ]
 
 [[package]]
+name = "picosim"
+version = "0.1.0"
+source = { editable = "simulator" }
+dependencies = [
+    { name = "paho-mqtt" },
+    { name = "typer" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "paho-mqtt", specifier = ">=2.1.0" },
+    { name = "typer", specifier = ">=0.27.2" },
+]
+
+[[package]]
 name = "pillow"
 version = "12.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2189,7 +2210,9 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "jsonschema" },
     { name = "pandas-stubs" },
+    { name = "picosim" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "scipy-stubs" },
@@ -2222,7 +2245,9 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "pandas-stubs", specifier = "~=3.0.5" },
+    { name = "picosim", editable = "simulator" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "ruff", specifier = ">=0.16.9" },
     { name = "scipy-stubs", specifier = "~=1.18.1" },

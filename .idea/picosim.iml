@@ -4,6 +4,7 @@
     <content url="file://$MODULE_DIR$/simulator">
       <sourceFolder url="file://$MODULE_DIR$/simulator/src" />
     </content>
+    <orderEntry type="jdk" jdkName="~/Github/Thesis-Datenpipeline/.venv" jdkType="Python SDK" />
     <orderEntry type="sourceFolder" forTests="false" />
   </component>
 </module>
