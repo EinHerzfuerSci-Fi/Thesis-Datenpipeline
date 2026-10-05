@@ -78,6 +78,8 @@ ignore = ["E501"]
 "simulator/src/**" = ["S311"]
 # Entwicklungsbefehle rufen docker, ruff usw. mit festen Argumenten auf.
 "tools/**" = ["S603", "S607"]
+# Messskripte: Zufallsdaten, docker-Aufrufe, Kennzahlen als Literale.
+"benchmarks/**" = ["S311", "S603", "S607", "TRY003", "PLR2004"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "simulator/tests"]

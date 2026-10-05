@@ -459,6 +459,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 ├── infra/                   mosquitto, grafana, prometheus, chrony, docker
 ├── tools/                   dev.py: Befehle für Entwicklung und Betrieb (uv run tools/dev.py …)
 ├── simulator/               simulierte Picos für Entwicklung und Tests
+├── benchmarks/              Messskripte, z. B. zum MQTT-Ingest (ADR 0003)
 ├── tests/                   unit, integration, fixtures
 ├── notebooks/               Exploration und Diagramme für die Thesis
 └── data/                    lokale Daten, nicht im Git
