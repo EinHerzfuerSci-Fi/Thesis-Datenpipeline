@@ -221,3 +221,6 @@ __marimo__/
 data/**
 !data/**/
 !data/**/.gitkeep
+
+# Flash-Zähler der simulierten Picos (picosim --state-dir)
+.picosim/

@@ -1,0 +1,276 @@
+# Plan: Pico-Simulator für Tests der Pipeline
+
+Stand: 2026-10-02
+Status: Schritte 0–2 umgesetzt (ohne SD-Karte), siehe [Abschnitt 10](#10-umsetzung-in-schritten)
+Basis: `datenspec` v0.3.0, JSON-Kopie in [`schemas/v3/`](../schemas/v3/) (Nachrichten tragen `v` = 2), Ingest nach [ADR 0003](adr/0003-ingest-elt.md)
+
+## 1. Ziel
+
+Der Simulator ersetzt beliebig viele Raspberry Pi Picos, damit sich MQTT-Ingestor, SD-Importer, `processor` und Auswertung ohne Hardware entwickeln und automatisch testen lassen.
+
+| Anforderung | Begründung |
+|---|---|
+| **Spec-treu**: jede Nachricht wird gegen `schemas/v3/` geprüft (streng: unbekannte Schlüssel sind Fehler) | Der Simulator testet die Pipeline, nicht seine eigene Lesart des Schemas |
+| **Beide Wege**: MQTT live und SD-Karte als JSONL | Abgleich MQTT ↔ SD ist Kern der Auswertung. **SD folgt erst, wenn die Firmware das Dateiformat festlegt.** |
+| **Deterministisch**: gleicher Seed → byte-gleiche Ausgabe | reproduzierbare Tests, Golden Files |
+| **Bekannte Wahrheit**: der Simulator protokolliert, was er erzeugt und welche Fehler er eingebaut hat (Manifest) | Orakel für Integrationstests; wahre Uhr-Offsets erlauben, die Zeitkorrektur der Auswertung zu bewerten |
+| **Gezielte Fehler**: Verluste, Duplikate, Konflikte, Neustarts, kaputte Zeilen … | jeder `result`/`error_stage` aus ADR 0003 C1/C2 muss erzeugbar sein |
+| **Mehrere Picos gleichzeitig**, jeder mit eigenem MQTT-Client (Client-ID `pico-<dev>`, eigener Last Will) | Randbedingung aus `architecture.md` §1; der Broker sieht dieselben Verbindungen wie mit echten Picos |
+| **Nur auf dem Host**, gegen den freigegebenen Port 1883 | kein eigener Compose-Dienst |
+| **Reagiert auf Befehle** (`cmd` → `ack`, `run`) | Steuerung vom Laptop (§4.3) testbar, auch manuell mit der echten CLI |
+
+Nicht-Ziel: MicroPython-Firmware emulieren. Der Simulator ist normales CPython und modelliert nur das von außen sichtbare Verhalten.
+
+## 2. Ablage im Repo
+
+| Variante | Tradeoff |
+|---|---|
+| **uv-Workspace-Mitglied `simulator/` (Paket `picosim`)** ✅ | Passt zur vorgesehenen Repo-Struktur (`architecture.md` §9); nur in der Dev-Gruppe, landet also nicht im Docker-Image (`--no-default-groups`); eigener Namensraum, keine Abhängigkeit von `pipeline`. Kostet einen Eintrag `[tool.uv.workspace]` und eine zweite `pyproject.toml`. |
+| `src/pipeline/simulator/` | Kein Workspace nötig. Testcode im Produktiv-Image; Versuchung, Code der Pipeline (Parser, Mapping) mitzubenutzen, wodurch der Simulator Fehler der Pipeline nicht mehr findet. |
+| lose Skripte unter `simulator/` | Am wenigsten Aufwand. Nicht importierbar aus `tests/`, kein CLI, kein Typcheck. |
+
+**Regel:** `picosim` importiert weder aus `pipeline` noch aus `datenspec`. Er baut die Nachrichten selbst; die Tests prüfen sie gegen `schemas/v3/` (`jsonschema`) und die Topics gegen `datenspec.topics`, sobald `datenspec` installiert ist.
+
+Das Docker-Image enthält `picosim` nicht. uv braucht für `uv sync --locked` aber die `pyproject.toml` jedes Workspace-Mitglieds; deshalb kopiert das Dockerfile `simulator/pyproject.toml` mit, `.dockerignore` lässt nur diese Datei aus `simulator/` durch.
+
+```
+simulator/
+├── pyproject.toml                 Paket picosim, Abhängigkeiten: paho-mqtt, typer
+├── src/picosim/
+│   ├── __main__.py                CLI (typer): list, run, listen
+│   ├── clock.py                   Pico-Uhr (up, Drift, NTP-Versatz C, ts)
+│   ├── scheduler.py               Ereignisschleife, Tempo realtime/fast/instant
+│   ├── device.py                  SimPico: Zustandsautomat, Zähler, Datensätze, Befehle
+│   ├── flash.py                   persistente Zähler (boot, run), Sperre des state-dir
+│   ├── sensors.py                 DHT22, DS18B20, TCS3448 als Signalmodelle
+│   ├── bus.py                     MQTT (ein Client pro Pico und Laptop) und Bus im Prozess
+│   ├── laptop.py                  cmd, session, annotation, tag
+│   ├── manifest.py                Wahrheit: Boots, Uhren, Messreihen, gesendete Nachrichten
+│   ├── topics.py                  Topic-Templates (Kopie aus datenspec.topics)
+│   ├── world.py                   Aufbau, run_scenario, listen
+│   └── scenarios/                 Registry und Katalog (Python)
+└── tests/                         Schema, Invarianten, Verhalten, MQTT (integration)
+```
+
+In der Haupt-`pyproject.toml`: `[tool.uv.workspace]`, `picosim = { workspace = true }` unter `[tool.uv.sources]`, `picosim` und `jsonschema` in der Gruppe `dev`, `simulator/tests` in `testpaths`.
+
+Noch nicht umgesetzt: `faults.py` (Schritt 3) und die SD-Ausgabe (nach der Firmware).
+
+## 3. Modell eines simulierten Picos
+
+### 3.1 Zeit
+
+Zwei Uhren, strikt getrennt:
+
+| Uhr | Bedeutung | Im Simulator |
+|---|---|---|
+| **Simulationszeit** `t_sim` | „wahre“ Wall-Clock-Zeit der simulierten Welt | eine Ereignisschleife für alle Picos (`scheduler.py`) |
+| **Pico-Uhr** | `up` = Sekunden seit Boot (ms-Auflösung, monoton); `ts` = `floor(up + C)` nach NTP-Sync, sonst `null` | pro Pico: Boot-Zeitpunkt, Versatz `C`, Drift in ppm |
+
+- Die RTC driftet mit konfigurierbarem ppm-Wert (Standard ±20 ppm, Seed-abhängig). Ein NTP-Sync korrigiert `C`; `tele.ntp.last_up` und `last_corr` werden daraus exakt gesetzt. Damit gilt `ntp.last_up ≤ up` automatisch.
+- Vor dem ersten Sync ist `ts = null` (Szenario „unsynchronisierter Start“).
+- Das Manifest enthält den **wahren** Versatz pro Sync-Abschnitt. Die Auswertung kann ihre Zeitkorrektur dagegen prüfen (Fehler in ms).
+
+**Geschwindigkeit** (`--speed`):
+
+| Modus | Verhalten | Einsatz |
+|---|---|---|
+| `realtime` (1×) | `t_sim` = Wall-Clock | manuelle Tests mit Grafana, Latenz-Messung, `overdue`-Frist |
+| `fast` (N×) | `t_sim` läuft N-mal schneller, Start = jetzt | Integrationstests mit Live-Ablauf |
+| `instant` | keine Wartezeit, `t_sim` beginnt in der Vergangenheit (`jetzt − Dauer`) | SD-Dateien erzeugen, Massendaten, Soak-Tests |
+
+Folge, die Tests kennen müssen: Bei `fast` und `instant` passt `ts_received` der Pipeline nicht zur simulierten Zeit. Latenz-Auswertungen und die `overdue`-Frist (`created_at` + Dauer + 20 min, ADR 0003 G) lassen sich nur mit `realtime` sinnvoll prüfen; dafür kurze Messreihen (z. B. `dur` = 10 s).
+
+### 3.2 Zustand und Zähler
+
+`SimPico` bildet nach, was die Spec vorgibt:
+
+- `dev`: 16 Hex-Zeichen, aus dem Seed abgeleitet (stabil über Läufe).
+- `boot`, `run`: in `flash.py` persistent (JSON-Datei pro Pico in `--state-dir`, Standard `.picosim/`), damit ein simulierter Neustart oder ein zweiter Lauf weiterzählt. Ein `state-dir` kann nur ein Prozess gleichzeitig benutzen; zwei Prozesse mit denselben Picos würden sich sonst am Broker gegenseitig trennen (gleiche Client-ID).
+- `seq` **pro Typ**: `data` pro Messreihe ab 0, alle anderen Typen pro Boot (`architecture.md` §3).
+- Zustände `idle` ↔ `running`; höchstens eine laufende Messreihe.
+- Ein Neustart beendet eine laufende Messreihe **ohne** Ende-Datensatz (→ `effective_state = aborted` in `runs_current`).
+
+**Ablauf pro Boot:** `status: online` (retained) → `info` (retained, `seq` 0) → periodisch `tele` (Standard 60 s) und `log` → bei Start `run/start`, dann `data` im Takt `info.sys.sample_interval_ms` → `run/end` mit `n_data` und `reason` (`duration`, `manual`, `error`).
+
+### 3.3 Befehle
+
+| Eingang | Reaktion |
+|---|---|
+| `cmd start`, `idle` | `ack ok` (Header-`run` = neue Messreihe), `run/start` mit `cmd_id`, `session`, `dur` (`null` → Standarddauer aus der Konfiguration) |
+| `cmd start`, `running` | `ack rejected` mit `msg` |
+| `cmd stop`, passende `run` | `run/end` mit `reason = manual`, `cmd_id`; `ack ok` |
+| `cmd stop`, falsche `run` | `ack rejected` |
+| `thesis/all/cmd` | jeder Pico antwortet mit eigenem `ack` |
+
+Zusätzlich können Szenarien Messreihen ohne Befehl starten (`cmd_id = null`, wie ein Taster am Gerät).
+
+### 3.4 Sensoren
+
+Deterministische Signalmodelle mit Rauschen aus dem Seed (`numpy.random.Generator`), Werte immer innerhalb der Schema-Grenzen:
+
+- **DHT22**: `t` in °C (langsame Sinus-Drift um 22 °C + Rauschen), `rh` als Anteil 0…1 (nicht Prozent).
+- **DS18B20**: ein Eintrag unter der ROM-ID aus `info.ds18b20.rom`; optional der Einschaltwert 85,0 °C (verdächtig, aber gültig) und `null` bei Fehlmessung.
+- **TCS3448**: eine Messung pro Eintrag in `info.capture.sequence` (`dark`, `nir`, `blue`, `vis`), `dt` aus `settle_ms`/`on_ms`, Gain 0…12, `atime`/`astep`, Rohcounts ≤ min(65535, (atime+1)·(astep+1)), `sat` bei Vollausschlag, LED-Duty passend zur Beleuchtung.
+- **Ausfall**: Sensor als Ganzes `null` (DHT22, DS18B20, TCS3448 einzeln), auch passend zu `info.sensors`.
+
+**Alarme**: Schwellwerte mit Hysterese auf DHT22-Temperatur und -Feuchte erzeugen `alert` (`raised`/`cleared`, `ref_seq` = auslösender `data`-Datensatz) auf `thesis/<dev>/alert/<id>`, retained.
+
+### 3.5 Telemetrie
+
+`tele` mit plausiblen, konsistenten Werten: `mem_free`, `cpu_temp`, `wlan` (RSSI, `null` bei getrenntem WLAN), `mqtt` (Zähler `pub_ok`/`pub_fail`/`reconnects` passen zu den Fehlern des Szenarios), `sd`, `buf` (`fill ≤ cap`, steigt während eines MQTT-Ausfalls), `ntp` (`null` bis zum ersten Sync).
+
+## 4. Ausgänge (Sinks)
+
+Jeder Datensatz entsteht einmal als `datenspec`-Modell und wird an alle aktiven Sinks gegeben. Fehlerinjektion sitzt **zwischen** Modell und Sink, damit ein Fehler gezielt nur einen Weg trifft (z. B. Verlust nur bei MQTT).
+
+| Sink | Verhalten |
+|---|---|
+| `MemoryBus` | sammelt `(topic, payload_bytes, source, t_sim)`; für Unit-Tests ohne Broker und DB, z. B. als Eingabe für `processor` als reine Funktion über `raw_messages` (ADR 0003 A) |
+| `MqttBus` | paho-mqtt v2, MQTT 3.1.1, **ein eigener Client pro Pico** (`pico-<dev>`) und einer für den Laptop; QoS 1, persistente Session (abschaltbar mit `--clean-session`), Last Will `status: offline` (retained). Ausschalten schließt den Socket ohne DISCONNECT, damit der Broker den Last Will wirklich veröffentlicht. Bei einem Verbindungsabbruch hält paho die QoS-1-Nachrichten und sendet sie nach. |
+| `SdSink` | **zurückgestellt**, bis die Firmware das Dateiformat festlegt (Aufteilung pro Messreihe oder Boot, Typen auf der Karte, Dateiname). Bis dahin meldet `info.sd = null` und `tele.sd.state = DISCONNECTED`. |
+
+## 5. Laptop-Seite
+
+`laptop.py` erzeugt `cmd`, `session` (mit `variety`), `annotation` und `tag` aus den `datenspec`-Modellen und sendet sie auf die Laptop-Topics. Damit sind Szenarien wie „Session mit drei Picos starten, Tag setzen, einen Pico manuell stoppen“ vollständig simulierbar, bevor die Laptop-CLI (`src/pipeline/control/`) existiert. Sobald es sie gibt, laufen Integrationstests zusätzlich mit der echten CLI gegen simulierte Picos (`picosim listen`).
+
+## 6. Fehlerinjektion
+
+**Stand:** umgesetzt sind Neustart, Sensor-Ausfall (`err`, Messwert `null`), DS18B20-Einschaltwert und Start ohne NTP-Synchronisation. Der Rest folgt in Schritt 3; Zeilen, die die SD-Karte brauchen, warten auf die Firmware.
+
+Deklarativ pro Szenario, jede Störung landet mit dem erwarteten Ergebnis im Manifest.
+
+| Störung | Weg | Erwartung in der Pipeline |
+|---|---|---|
+| Nachricht verloren (Einzelne, Bereich, Rate) | MQTT | Lücke in `measurements.seq` (MQTT), SD vollständig |
+| QoS-1-Wiederholung (gleiche Bytes, `dup`-Flag) | MQTT | `duplicate` |
+| Retained-Neuzustellung (`info`, `alert`, `status`) beim Reconnect des Ingestors | MQTT | `duplicate` |
+| Broker-Ausfall mit Pufferung, Nachsenden in Reihenfolge oder vertauscht | MQTT | alle `ok`, `buf.fill` steigt, `mqtt.reconnects` zählt |
+| Verbindungsabbruch ohne Disconnect | MQTT | Last Will → `device_status = offline` |
+| gleicher Schlüssel, anderer Inhalt (doppelt vergebenes `seq`) | beide | `conflict` |
+| zweite, längere SD-Kopie derselben Messreihe | SD | überlappende Zeilen `duplicate`, Rest `ok` |
+| abgeschnittene letzte Zeile (Stromausfall) | SD | `error`/`json`, Import `incomplete` |
+| Nullbytes / ungültiges UTF-8 am Dateiende | SD | `decode_note` gesetzt |
+| kaputtes JSON mitten in der Datei | beide | `error`/`json` |
+| gültiges JSON, Schema verletzt (z. B. `rh` = 55 statt 0,55) | beide | `error`/`schema` |
+| `dev` im Topic ≠ `dev` im Payload | MQTT | `error`/`mapping` |
+| unbekanntes Topic unter `thesis/` | MQTT | `ignored` |
+| Neustart während einer Messreihe | beide | kein Ende, `runs_current.effective_state = aborted` |
+| Ende geht per MQTT verloren, liegt auf SD | MQTT | erst `overdue`/`aborted`, nach SD-Import `finished` |
+| Start geht verloren | MQTT | Platzhalter-Messreihe, SD-Import ergänzt |
+| `data` mit unbekannter `session` | beide | Platzhalter in `sessions` |
+| Start ohne NTP-Sync, später Sync mit Sprung | beide | `ts_quality = estimated`, dann `synced` |
+| Sensor-Ausfall, DS18B20 85,0 °C, Sättigung TCS3448 | beide | `ok`, Werte `null` bzw. markiert |
+
+Ungültige Nachrichten lassen sich aus den Modellen nicht bauen. `faults.py` verändert deshalb das serialisierte `dict` bzw. die Bytes **nach** der Modell-Erzeugung.
+
+## 7. Manifest (Testorakel)
+
+Nach jedem Lauf schreibt der Simulator ein Manifest (JSON mit `--manifest`, zusätzlich als Python-Objekt für pytest). **Stand:** Picos, Boots mit Uhrparametern und Synchronisationen, Messreihen mit `n_data` und Endgrund (bzw. `null` bei Abbruch) sowie alle gesendeten Nachrichten sind enthalten; Störungen und erwartete `result`-Werte kommen mit Schritt 3.
+
+Zielumfang:
+
+- Picos mit `dev`, Boots, Messreihen (`run`, `dur`, `session`, `cmd_id`, `n_data`, `end_reason` oder „kein Ende“)
+- pro Weg die gesendeten Schlüssel je Typ (`(dev, run, seq)` bzw. `(dev, boot, k, seq)`), getrennt nach MQTT und SD
+- jede Störung mit betroffenen Schlüsseln und erwartetem `result`/`error_stage`
+- erwarteter `effective_state` und Import-Status pro SD-Datei
+- wahre Uhrparameter pro Pico und Sync-Abschnitt (`C`, Drift)
+
+Ein Hilfsmodul unter `tests/` (`assert_db_matches_manifest`) vergleicht Manifest und Rohdaten-DB (`raw_processing`, `measurements`, `runs_current`, `imports_summary` …). Es gehört zu den Tests, nicht zu `picosim`, weil es das DB-Schema kennt.
+
+## 8. Tests
+
+### 8.1 Tests des Simulators selbst (`simulator/tests/`) ✅
+
+- Jede erzeugte Nachricht validiert gegen die JSON-Schemas in `schemas/v3/`, verschärft um `additionalProperties: false` (ein Tippfehler im Schlüssel fällt auf). Die Topics werden mit `datenspec.topics` verglichen, sobald `datenspec` installiert ist (sonst übersprungen).
+- Invarianten: `seq` lückenlos je Typ und Scope; `n_data` = Anzahl `data`; Start und Ende im selben Boot, `up`/`seq` des Endes ≥ bzw. > Start; `ntp.last_up ≤ up`; `buf.fill ≤ cap`; `sd.free ≤ sd.total`; `peak_nm = null` für `vis` (Konsistenzregeln aus `spec-aenderungen.md` #4).
+- Determinismus: zwei Läufe mit gleichem Seed sind byte-gleich.
+- Befehlsautomat: Tabelle aus 3.3 als parametrisierter Test.
+
+### 8.2 Fixtures für die Pipeline (`tests/fixtures/`)
+
+**Zurückgestellt mit der SD-Karte.** Für den MQTT-Weg schreibt `picosim run <szenario> --offline --dump datei.jsonl` schon jetzt alle Nachrichten mit Topic und Simulationszeit; daraus lassen sich `raw_messages`-Zeilen für Unit-Tests von `processor` bauen.
+
+Später: `picosim sd <szenario> --out tests/fixtures/sd/` erzeugt kleine Golden Files (wenige hundert Zeilen) samt Manifest. Sie werden eingecheckt und nur per Skript neu erzeugt; ein Test prüft, dass das Skript dieselben Bytes erzeugt. Damit kann der SD-Importer ohne Simulator-Lauf getestet werden.
+
+### 8.3 Unit-Tests der Pipeline (`tests/unit/`)
+
+`MemorySink`-Ausgaben werden zu `raw_messages`-Zeilen und gehen direkt in die reine Verarbeitungsfunktion von `processor`. Jede Zeile aus der Tabelle in Abschnitt 6 wird ein Testfall mit erwartetem `result`.
+
+### 8.4 Integrationstests (`tests/integration/`, Marker `integration`)
+
+Vorhanden: `simulator/tests/test_sim_mqtt.py` mit der Fixture `mqtt_broker` (Mosquitto per testcontainers mit `infra/mosquitto/mosquitto.conf`, oder ein laufender Broker über `PICOSIM_TEST_MQTT=host:port`). Die Fixtures für DB und Pipeline-Dienste folgen mit Ingestor und `processor`.
+
+pytest-Fixtures mit testcontainers:
+
+| Fixture | Inhalt |
+|---|---|
+| `broker` | Mosquitto mit `infra/mosquitto/mosquitto.conf` |
+| `raw_db` | TimescaleDB, `pipeline.migrate raw` ausgeführt |
+| `pipeline` | `ingestor`, `sd-importer`, `processor` als Subprozesse (oder In-Process), Session-Scope |
+| `simulate(szenario, speed=…)` | führt ein Szenario aus, wartet bis `processing_backlog` leer ist, gibt das Manifest zurück |
+
+Ein Test besteht dann im Kern aus `manifest = simulate("mqtt_outage")` und `assert_db_matches_manifest(raw_db, manifest)`.
+
+### 8.5 Szenario-Katalog (erste Auswahl)
+
+| Szenario | Prüft | Stand |
+|---|---|---|
+| `happy_path` | 1 Pico, Start per Befehl, Ende nach Dauer | ✅ |
+| `session_three_picos` | Session, `thesis/all/cmd`, 3 Acks, 3 Messreihen, Tags, Annotation | ✅ |
+| `manual_stop` | Standarddauer bei `dur = null`, `reason = manual` mit `cmd_id` | ✅ |
+| `command_rejections` | Start während laufender Messreihe und Stopp mit falscher `run`: `ack rejected` | ✅ |
+| `reboot_mid_run` | kein Ende-Datensatz (`aborted` per Beleg), Boot-Wechsel, `info` neu, Last Will | ✅ |
+| `unsynced_start` | `ts = null` bis zur ersten Synchronisation | ✅ |
+| `device_start` | Start und Stopp am Gerät, `cmd_id = null`, unbegrenzt | ✅ |
+| `alerts_and_errors` | `alert` raised/cleared mit `ref_seq`, `err`, Sensor `null`, 85,0 °C | ✅ |
+| `soak_1h` (`instant`) | 3 Picos × 10 Hz × 1 h = 105.000 `data`; ~20 s offline | ✅ |
+| `mqtt_outage` | Puffer, Nachsenden, Lücken nur bei MQTT | Schritt 3 |
+| `duplicates_and_conflicts`, `garbage` | `duplicate`, `conflict`, `json`, `schema`, `mapping`, `ignored` | Schritt 3 |
+| `lost_end_then_sd`, `sd_power_loss` | SD-Import, `incomplete` | nach der Firmware |
+
+## 9. Entscheidungen
+
+| # | Frage | Entscheidung (2026-10-02) |
+|---|---|---|
+| 1 | SD-Dateiformat | **zurückgestellt**: SD wird erst simuliert, wenn die Firmware fertig ist |
+| 2 | Ablage | eigenes Paket `picosim` als uv-Workspace-Mitglied in `simulator/` |
+| 3 | JSON-Schema-Prüfung | ja, `jsonschema` in der Gruppe `dev` |
+| 4 | Szenario-Format | Python |
+| 5 | Ausführung | nur auf dem Host; jeder Pico als eigener MQTT-Client |
+
+**Aufgefallen beim Bau** (für Firmware und Architektur zu klären):
+
+- **Persistente Session und Befehle:** `architecture.md` §4.3 sendet Befehle bewusst nicht retained, damit ein alter Stopp nicht nach einem Reconnect wirkt. Mit persistenter Session (§4.1) hält der Broker aber QoS-1-Befehle für einen ausgeschalteten Pico auf und stellt sie beim nächsten Verbinden zu, also mit demselben Effekt. Der Simulator bildet das ab (`--clean-session` schaltet es ab). Möglicher Ausweg in der Firmware: Befehle verwerfen, deren `ts` vor dem Boot liegt.
+- **Korrektur der ersten Synchronisation:** Der Simulator meldet als erstes `last_corr` den Sprung vom RTC-Startwert des RP2 (2021-01-01) auf die echte Zeit, also rund 1,8·10⁸ s. Ob die Firmware das so meldet oder 0, sollte die Spec festlegen; das Zeitsync-Dashboard muss den Wert sonst ausblenden.
+
+## 10. Umsetzung in Schritten
+
+| Schritt | Inhalt | Stand |
+|---|---|---|
+| 0 | Workspace, Paketgerüst, CLI | ✅ |
+| 1 | Uhr, Flash, Sensoren, Datensätze, Bus im Prozess, Tests aus 8.1 | ✅ |
+| 2 | MQTT mit eigenem Client pro Pico und Laptop, Last Will, Befehle (3.3), `laptop.py`, `picosim run` und `picosim listen` | ✅ |
+| 3 | `faults.py` für den MQTT-Weg, Szenarien `mqtt_outage`, `duplicates_and_conflicts`, `garbage` | offen |
+| 4 | pytest-Fixtures für DB und Pipeline-Dienste, `assert_db_matches_manifest` | sobald Ingestor und `processor` stehen |
+| 5 | SD-Ausgabe, Golden Files, SD-Szenarien | nach der Firmware |
+
+## 11. Bedienung
+
+```bash
+uv lock                       # einmalig nach dem Hinzufügen des Workspace-Mitglieds
+uv sync
+
+uv run picosim list
+uv run picosim run happy_path                         # Echtzeit gegen localhost:1883
+uv run picosim run session_three_picos --pace fast --speed 20
+uv run picosim run soak_1h --pace instant --manifest soak.json
+uv run picosim run alerts_and_errors --offline --dump msgs.jsonl   # ohne Broker
+uv run picosim listen --devices 3 --sample-ms 500     # wartet auf Befehle der Laptop-CLI
+
+uv run pytest simulator/tests -m "not integration"    # ohne Docker
+uv run pytest simulator/tests                         # mit Mosquitto im Container
+PICOSIM_TEST_MQTT=localhost:1883 uv run pytest simulator/tests   # gegen laufenden Broker
+```
+
+`--state-dir` (Standard `.picosim/`, nicht im Git) hält die Zähler `boot` und `run`; ohne ihn würde ein zweiter Lauf gegen dieselbe Datenbank dieselben Schlüssel erzeugen. `--seed` wählt andere Geräte-IDs.

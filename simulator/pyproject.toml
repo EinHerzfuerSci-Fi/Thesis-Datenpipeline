@@ -1,0 +1,18 @@
+[project]
+name = "picosim"
+version = "0.1.0"
+description = "Simulierte Picos für Entwicklung und Tests der Datenpipeline"
+requires-python = ">=3.14"
+# Bewusst ohne datenspec und ohne pipeline: Der Simulator baut die Nachrichten selbst,
+# die Tests prüfen sie gegen schemas/v3/. So findet er Fehler der Pipeline, statt sie zu teilen.
+dependencies = [
+    "paho-mqtt>=2.1.0",
+    "typer>=0.27.2",
+]
+
+[project.scripts]
+picosim = "picosim.__main__:app"
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13"]
+build-backend = "uv_build"

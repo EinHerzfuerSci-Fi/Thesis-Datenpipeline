@@ -6,7 +6,9 @@ data/
 notebooks/
 tests/
 docs/
-simulator/
+# Vom Simulator nur die pyproject.toml: uv braucht sie für den Workspace im Lockfile.
+simulator/*
+!simulator/pyproject.toml
 **/__pycache__
 **/.ruff_cache
 **/.pytest_cache
