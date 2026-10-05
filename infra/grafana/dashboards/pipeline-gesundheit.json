@@ -1173,6 +1173,141 @@
       }
     },
     {
+      "id": 37,
+      "type": "timeseries",
+      "title": "Queue zum Writer-Thread",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "pipeline_mqtt_queue_messages",
+          "legendFormat": "Nachrichten in der Queue",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "description": "Füllstand der Queue zwischen paho-Netzwerkthread und Writer-Thread; begrenzt durch Receive Maximum (2000)."
+    },
+    {
+      "id": 38,
+      "type": "timeseries",
+      "title": "Älteste unbestätigte Nachricht",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 44,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "pipeline_mqtt_unacked_oldest_seconds",
+          "legendFormat": "Alter",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "description": "Wächst, wenn der Writer hängt oder die DB weg ist; Alarm ab 60 s (ADR 0005, C2)."
+    },
+    {
+      "id": 39,
+      "type": "timeseries",
+      "title": "Nachrichten pro Batch",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 44,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(pipeline_mqtt_batch_messages_bucket[$__rate_interval])))",
+          "legendFormat": "Median",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(pipeline_mqtt_batch_messages_bucket[$__rate_interval])))",
+          "legendFormat": "p95",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "description": "Bei Rückstau sollen volle Batches (bis 1000) entstehen; bleibt der Wert bei 1, ist die Batch-Bildung kaputt (ADR 0006, I4)."
+    },
+    {
       "id": 26,
       "type": "table",
       "title": "Verbindungen des Ingestors (ingest_connections)",
@@ -1182,7 +1317,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 44,
+        "y": 51,
         "w": 24,
         "h": 7
       },
@@ -1213,7 +1348,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 51,
+        "y": 58,
         "w": 24,
         "h": 1
       },
@@ -1229,7 +1364,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 52,
+        "y": 59,
         "w": 8,
         "h": 7
       },
@@ -1270,7 +1405,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 52,
+        "y": 59,
         "w": 8,
         "h": 7
       },
@@ -1320,7 +1455,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 52,
+        "y": 59,
         "w": 5,
         "h": 7
       },
@@ -1361,7 +1496,7 @@
       },
       "gridPos": {
         "x": 21,
-        "y": 52,
+        "y": 59,
         "w": 3,
         "h": 7
       },
@@ -1400,7 +1535,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 59,
+        "y": 66,
         "w": 24,
         "h": 1
       },
@@ -1416,7 +1551,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 60,
+        "y": 67,
         "w": 8,
         "h": 7
       },
@@ -1457,7 +1592,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 60,
+        "y": 67,
         "w": 8,
         "h": 7
       },
@@ -1498,7 +1633,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 60,
+        "y": 67,
         "w": 4,
         "h": 7
       },
@@ -1540,7 +1675,7 @@
       },
       "gridPos": {
         "x": 20,
-        "y": 60,
+        "y": 67,
         "w": 4,
         "h": 7
       },

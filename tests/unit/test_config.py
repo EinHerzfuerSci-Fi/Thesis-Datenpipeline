@@ -68,3 +68,27 @@ def test_passwort_mindestlaenge(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setenv("RAW_DB_PASSWORD", "abcdef")
     assert load(RawDbSettings).password.get_secret_value() == "abcdef"
+
+
+def test_mqtt_anmeldung_standardmaessig_pflicht():
+    from pipeline.common.config.mqtt import MqttSettings
+
+    with pytest.raises(ConfigError, match="MQTT_AUTH=on braucht MQTT_USERNAME"):
+        load(MqttSettings)
+
+
+def test_mqtt_anmeldung(monkeypatch: pytest.MonkeyPatch):
+    from pipeline.common.config.mqtt import MqttSettings
+
+    monkeypatch.setenv("MQTT_USERNAME", "ingestor")
+    monkeypatch.setenv("MQTT_PASSWORD", "geheim-genug")
+    settings = load(MqttSettings)
+    assert settings.auth == "on"
+    assert settings.username == "ingestor"
+
+
+def test_mqtt_ohne_anmeldung(monkeypatch: pytest.MonkeyPatch):
+    from pipeline.common.config.mqtt import MqttSettings
+
+    monkeypatch.setenv("MQTT_AUTH", "off")
+    assert load(MqttSettings).username is None

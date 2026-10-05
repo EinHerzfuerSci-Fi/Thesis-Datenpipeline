@@ -244,3 +244,123 @@ groups:
           summary: "processor hat nach einem Trigger-Fehler angehalten (ADR 0003, B5)."
         labels:
           bereich: "pipeline"
+      # Ingestor (ADR 0005, C2, angepasst durch ADR 0006): Der Verzugs-Alarm sieht nur
+      # Nachrichten, die schon in raw_messages stehen; ein toter oder getrennter
+      # Ingestor fiele sonst nicht auf.
+      - uid: "ingestor-nicht-erreichbar"
+        title: "Ingestor nicht erreichbar"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "A"
+              expr: "max(up{job=\"pipeline\", instance=\"ingestor:8000\"})"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "lt"
+                    params:
+                      - 1
+        dashboardUid: "pipeline-gesundheit"
+        panelId: 2
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "2m"
+        annotations:
+          summary: "Prometheus erreicht den Ingestor nicht; MQTT-Nachrichten stauen sich beim Broker."
+        labels:
+          bereich: "pipeline"
+      - uid: "ingestor-ohne-broker"
+        title: "Ingestor ohne Broker"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "A"
+              expr: "max(pipeline_mqtt_connected)"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "lt"
+                    params:
+                      - 1
+        dashboardUid: "pipeline-gesundheit"
+        panelId: 22
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "2m"
+        annotations:
+          summary: "Der Ingestor ist seit 2 min nicht mit dem Broker verbunden."
+        labels:
+          bereich: "pipeline"
+      - uid: "ingestor-bestaetigt-nicht"
+        title: "Ingestor bestätigt nicht"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "A"
+              expr: "max(pipeline_mqtt_unacked_oldest_seconds)"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 60
+        dashboardUid: "pipeline-gesundheit"
+        panelId: 38
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "1m"
+        annotations:
+          summary: "Älteste unbestätigte MQTT-Nachricht ist älter als 60 s (Writer hängt oder DB weg)."
+        labels:
+          bereich: "pipeline"

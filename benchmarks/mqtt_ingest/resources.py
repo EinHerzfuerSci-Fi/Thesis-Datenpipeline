@@ -85,7 +85,8 @@ def self_max_rss_b() -> int:
 
 
 def wal_lsn(conn: psycopg.Connection) -> int:
-    return conn.execute("SELECT pg_current_wal_lsn() - '0/0'::pg_lsn").fetchone()[0]
+    row = conn.execute("SELECT pg_current_wal_lsn() - '0/0'::pg_lsn").fetchone()
+    return row[0] if row else 0
 
 
 @dataclass

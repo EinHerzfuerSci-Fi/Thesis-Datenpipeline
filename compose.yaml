@@ -19,6 +19,8 @@ x-logging-db: &logging-db
 x-pipeline-env: &pipeline-env
   MQTT_HOST: mosquitto
   MQTT_PORT: 1883
+  # Anmeldung am Broker (docs/adr/0007-mqtt-zugriff.md); Benutzer je Dienst.
+  MQTT_AUTH: ${MQTT_AUTH:-on}
   RAW_DB_HOST: db-raw
   RAW_DB_PORT: 5432
   RAW_DB_NAME: ${RAW_DB_NAME:?in .env setzen}
@@ -63,11 +65,26 @@ services:
     logging: *logging
     ports:
       - "1883:1883"
+    # start.sh ergänzt mosquitto.conf um Persistenz (MQTT_PERSISTENCE: sqlite | snapshot |
+    # none, docs/adr/0006-mqtt-ingest.md, I9) und Anmeldung mit ACLs (MQTT_AUTH: on |
+    # off, docs/adr/0007-mqtt-zugriff.md). Die Passwortdatei erzeugt
+    # `uv run tools/dev.py mqtt-users` (auch `up`) aus .env.
+    command: ["/bin/sh", "/mosquitto/config/start.sh"]
+    environment:
+      MQTT_PERSISTENCE: ${MQTT_PERSISTENCE:-sqlite}
+      MQTT_AUTH: ${MQTT_AUTH:-on}
+      MQTT_HEALTHCHECK_PASSWORD: ${MQTT_HEALTHCHECK_PASSWORD:?in .env setzen}
     volumes:
       - ./infra/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./infra/mosquitto/start.sh:/mosquitto/config/start.sh:ro
+      - ./infra/mosquitto/acl:/mosquitto/config/acl:ro
+      - ./data/mqtt:/mosquitto/auth:ro
       - mosquitto-data:/mosquitto/data
     healthcheck:
-      test: ["CMD", "mosquitto_sub", "-t", "$$SYS/broker/uptime", "-C", "1", "-W", "3"]
+      # Mit Benutzer healthcheck; bei MQTT_AUTH=off nimmt der Broker die Angaben ungeprüft an.
+      test:
+        - CMD-SHELL
+        - mosquitto_sub -u healthcheck -P "$$MQTT_HEALTHCHECK_PASSWORD" -t '$$SYS/broker/uptime' -C 1 -W 3
       interval: 10s
       timeout: 5s
       retries: 5
@@ -182,6 +199,8 @@ services:
       <<: *pipeline-env
       RAW_DB_USER: ingestor
       RAW_DB_PASSWORD: ${RAW_DB_INGESTOR_PASSWORD:?in .env setzen}
+      MQTT_USERNAME: ingestor
+      MQTT_PASSWORD: ${MQTT_INGESTOR_PASSWORD:?in .env setzen}
 
   sd-importer:
     <<: *pipeline

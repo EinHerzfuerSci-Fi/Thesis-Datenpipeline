@@ -54,7 +54,7 @@ Jeder Label-Wert ist eine eigene Zeitreihe. Ausgeschlossen sind Labels, deren We
 | Grenzen | Metriken |
 |---|---|
 | 1 ms … 1 s | Dauer pro Nachricht (`processor`) |
-| 1 ms … 10 s | Empfang bis Commit im `ingestor` (**angepasst durch ADR 0006**: mit 1 s Batching liegt fast jede Nachricht über 0,1 s, ein DB-Ausfall über 1 s) |
+| 1 ms … 10 s | Empfang bis Commit im `ingestor` (**angepasst durch ADR 0006**: mit 1 s Batching liegt fast jede Nachricht über 0,1 s, ein DB-Ausfall über 1 s); Grenzen fein um die Batch-Frist (0,75 … 3 s) |
 | 0,1 s … 1 h | Lag Empfang → verarbeitet |
 | 1 s … 30 min | Dauer pro SD-Datei, pro Auswertung |
 
@@ -190,7 +190,7 @@ Panels zu Diensten, die es noch nicht gibt, bleiben leer.
 | Ingestor ohne Broker (**ADR 0006**) | `pipeline_mqtt_connected` | == 0 | 2 min |
 | Ingestor bestätigt nicht (**ADR 0006**) | `pipeline_mqtt_unacked_oldest_seconds` | > 60 s | 1 min |
 
-**(angepasst durch ADR 0006)** Die drei Regeln für den Ingestor schließen eine Lücke: Der Verzugs-Alarm sieht nur Nachrichten, die schon in `raw_messages` stehen; steht oder hängt der Ingestor, bleibt `processing_backlog` leer. Sie werden mit dem Ingestor umgesetzt (Plan, Schritt 8), vorher löste die erste dauernd aus.
+**(angepasst durch ADR 0006)** Die drei Regeln für den Ingestor schließen eine Lücke: Der Verzugs-Alarm sieht nur Nachrichten, die schon in `raw_messages` stehen; steht oder hängt der Ingestor, bleibt `processing_backlog` leer. Umgesetzt am 2026-10-05 in `infra/grafana/provisioning/alerting/pipeline.yaml`. Läuft nur die Infrastruktur ohne Profil `pipeline` (Entwicklung), löst „Ingestor nicht erreichbar“ dauernd aus.
 
 - Fehlen Daten (Metrik noch nicht vorhanden), ist der Zustand `OK` (`noDataState`); scheitert eine Abfrage (z. B. DB weg), `Error`.
 - Ohne Kontaktpunkt erscheinen die Alarme nur in Grafana.

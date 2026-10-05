@@ -22,15 +22,24 @@ def load[S: BaseSettings](settings_cls: type[S]) -> S:
         # pydantic gibt sonst die eingelesenen Werte mit aus, darunter Passwörter.
         prefix = settings_cls.model_config.get("env_prefix", "")
         problems = ", ".join(
-            f"{prefix}{err['loc'][0]}".upper() + f" ({_reason(err)})"
+            f"{_name(prefix, err)} ({_reason(err)})"
             for err in exc.errors(include_input=False)
         )
         msg = f"Fehlende oder ungültige Einstellungen: {problems}"
         raise ConfigError(msg) from None
 
 
+def _name(prefix: str, err: ErrorDetails) -> str:
+    """Name der Umgebungsvariablen; bei Prüfungen über mehrere Felder nur das Präfix."""
+    if err["loc"]:
+        return f"{prefix}{err['loc'][0]}".upper()
+    return prefix.rstrip("_").upper() or "Einstellungen"
+
+
 def _reason(err: ErrorDetails) -> str:
     match err["type"]:
+        case "value_error":
+            return str(err.get("ctx", {}).get("error", err["msg"]))
         case "missing":
             return "fehlt"
         case "too_short" | "string_too_short":

@@ -136,7 +136,8 @@ Die Topics sind in `datenspec.topics` (`TOPICS`) definiert (eine Quelle für die
 - **Retained-Nachrichten** (`info`, `alert/<alarm_id>`, `status`) stellt der Broker bei jedem (Re-)Connect des Ingestors erneut zu. Sie landen als weiterer Empfang in `raw_messages`; in den Datentabellen verhindert der Unique-Key doppelte Zeilen.
 - Jeder Pico hat eine eigene Client-ID.
 - Last Will & Testament meldet, wenn ein Pico offline geht.
-- **ACLs:** Ein Pico darf nur unter seiner eigenen `device_id` publizieren und nur seine eigenen `cmd`-Topics sowie `thesis/all/cmd` abonnieren. Auf `cmd`-Topics und `thesis/laptop/#` publiziert nur der Laptop bzw. ein späterer Control-Service.
+- **Warteschlange und Persistenz** ([ADR 0006, I9](adr/0006-mqtt-ingest.md#i9-broker-konfiguration)): bis 512 MiB pro Client (bei 3 Nachrichten/s ~35 h Ausfall des Ingestors), Sessions ohne Verbindung verfallen nach 7 Tagen. Die Persistenz wählt `MQTT_PERSISTENCE` in `.env` (`sqlite` Standard, `snapshot`, `none`); `infra/mosquitto/start.sh` hängt die Zeilen beim Start an `mosquitto.conf` an, weil Mosquitto keine Umgebungsvariablen kennt.
+- **Zugriffsschutz** ([ADR 0007](adr/0007-mqtt-zugriff.md)): Anmeldung mit Passwort und ACLs (`infra/mosquitto/acl`), Schalter `MQTT_AUTH` (`on` Standard, `off` nur für Entwicklung, mit Warnung). Ein Benutzer je Pico (Benutzername = `device_id`), der nur unter seiner eigenen ID schreibt und nur seine Befehle sowie `thesis/all/cmd` liest; `ingestor` liest `thesis/#`; `laptop` schreibt Befehle und `thesis/laptop/…` und liest mit; `healthcheck` liest nur die Betriebszeit. Passwörter aus `.env`, gehasht von `uv run tools/dev.py mqtt-users`. Vorerst ohne Verschlüsselung; Client-IDs sind frei (Risiko der Session-Übernahme bewusst akzeptiert).
 
 ### 4.2 Zeitsynchronisation
 
@@ -187,10 +188,12 @@ Der Ingest folgt ELT ([ADR 0003](adr/0003-ingest-elt.md)): Die Ingest-Dienste si
 
 **MQTT-Ingestor** (`src/pipeline/ingest_mqtt/`)
 
-- Abonniert `thesis/+/#`, dadurch funktionieren neue Picos ohne Konfiguration; das Abo umfasst auch `thesis/all/cmd` und `thesis/laptop/#`.
+- Abonniert `thesis/+/#`, dadurch nimmt er neue Picos ohne Konfiguration an; das Abo umfasst auch `thesis/all/cmd` und `thesis/laptop/#`. **(angepasst durch ADR 0007)** Am Broker muss ein neuer Pico angelegt sein (`MQTT_PICO_<id>` in `.env`, `uv run tools/dev.py mqtt-users`). Der Ingestor meldet sich als `ingestor` an.
 - Schreibt jede empfangene Nachricht unverändert in `raw_messages`, mit `topic`, `source = mqtt`, `ts_received`, `mqtt_dup`, `mqtt_retained` und ggf. `decode_note`.
 - **(angepasst durch ADR 0004)** Schreibt eigene Ereignisse in `ingest_events`: Start und Stopp des Prozesses, Verbindung zum Broker hergestellt (mit `session_present`) bzw. getrennt. Die View `ingest_connections` berechnet daraus die Verbindungsintervalle, inklusive Abstürzen und verlorener Ereignisse ([ADR 0004, G2](adr/0004-logging.md#g2-ingest_events)).
-- Nebenläufigkeit, Bündelung und Bestätigung beim Broker: festgelegt in [ADR 0006](adr/0006-mqtt-ingest.md) (Netzwerk- und Writer-Thread, Micro-Batches, `COPY`, PUBACK nach dem Commit), Umsetzung nach [`plan-mqtt-ingest.md`](plan-mqtt-ingest.md).
+- **Aufbau** ([ADR 0006](adr/0006-mqtt-ingest.md), umgesetzt nach [`plan-mqtt-ingest.md`](plan-mqtt-ingest.md)): MQTT v5 mit fester Client-ID und persistenter Session (7 Tage, `Receive Maximum` 2000). Der paho-Netzwerkthread legt Nachrichten und Verbindungsereignisse nur in eine Queue; ein Writer-Thread schreibt Micro-Batches (spätestens 1 s oder 1000 Nachrichten) per `COPY` in einer Transaktion und sendet erst danach die PUBACKs, in Empfangsreihenfolge und nur für Nachrichten der aktuellen Verbindung.
+- `device_id` kommt nur aus Topics, die ein Pico sendet; bei Befehlen und Laptop-Topics bleibt sie leer. Der Inhalt wird nicht geparst.
+- **Fehler:** DB weg → neu verbinden und denselben Batch wiederholen, nichts bestätigen; eine abgelehnte Zeile → Ersatzzeile mit Base64-Payload; Schema-, Rechte- oder Programmfehler → 5 Versuche, dann Ende; übernimmt eine zweite Instanz die Session, beendet sich die erste. Beim Stopp (SIGTERM) leert er die Queue, trennt sich und schreibt `disconnected` vor `stop`.
 
 **SD-Importer** (`src/pipeline/sd_import/`)
 
@@ -411,7 +414,8 @@ Der gesamte Stack läuft mit Docker Compose:
 | Befehl | macht |
 |---|---|
 | `build` | Image bauen; braucht `GITHUB_TOKEN` in der Umgebung (sonst Abbruch mit Hinweis), setzt `GIT_COMMIT` aus `git describe --always --dirty` (Bauen mit offenen Änderungen erlaubt, Version trägt dann `-dirty`) |
-| `up` | Infrastruktur starten (DBs, Broker, Grafana, Prometheus) und auf `healthy` warten |
+| `up` | Passwortdatei des Brokers aus `.env` erzeugen (außer bei `MQTT_AUTH=off`), Infrastruktur starten (DBs, Broker, Grafana, Prometheus) und auf `healthy` warten |
+| `mqtt-users` | Benutzer des Brokers aus `.env` übernehmen (`data/mqtt/passwd`), laufenden Broker neu starten ([ADR 0007](adr/0007-mqtt-zugriff.md)) |
 | `migrate` | `migrate` im Container ausführen |
 | `down` | alle Container stoppen und entfernen, Volumes bleiben |
 | `reset-raw-db` | `db-raw` samt Volume löschen, neu starten, migrieren; mit Rückfrage (`--yes` ohne) |
@@ -459,7 +463,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 ├── infra/                   mosquitto, grafana, prometheus, chrony, docker
 ├── tools/                   dev.py: Befehle für Entwicklung und Betrieb (uv run tools/dev.py …)
 ├── simulator/               simulierte Picos für Entwicklung und Tests
-├── benchmarks/              Messskripte, z. B. zum MQTT-Ingest (ADR 0003)
+├── benchmarks/              Messskripte, z. B. zum MQTT-Ingest (ADR 0006)
 ├── tests/                   unit, integration, fixtures
 ├── notebooks/               Exploration und Diagramme für die Thesis
 └── data/                    lokale Daten, nicht im Git
@@ -471,6 +475,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 - Offene Punkte des Loggings: siehe [ADR 0004](adr/0004-logging.md#offene-punkte)
 - Offene Punkte der Metriken: siehe [ADR 0005](adr/0005-metriken.md#offene-punkte)
 - MQTT-Ingest: [ADR 0006](adr/0006-mqtt-ingest.md), Umsetzung nach [Plan](plan-mqtt-ingest.md)
+- Zugriffsschutz des Brokers: siehe [ADR 0007](adr/0007-mqtt-zugriff.md#offene-punkte)
 - Datenbankschema der Ergebnis-DB ausarbeiten, inkl. Umrechnung der TCS3448-Rohcounts
 - Rollen der Ergebnis-DB festlegen; bis dahin melden sich Dienste und Grafana dort als Superuser an
 - Integrationstest für `pipeline.migrate`

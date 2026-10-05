@@ -133,6 +133,9 @@ class Ingestor:
                     device_id=data.device_id,
                 )
             )
+            # Der Prototyp schreibt nur data, und data hat immer eine Messreihe.
+            if data.run is None:
+                continue
             self._ensure(data.device_id, data.boot, data.run)
             rows.extend(data_rows(data, r.ts_received, self.anchor))
         return rows

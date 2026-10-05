@@ -1,7 +1,7 @@
 # Plan: MQTT-Ingestor
 
 Stand: 2026-10-05
-Status: Plan, nichts umgesetzt; alle Fragen entschieden (2026-10-05)
+Status: umgesetzt (2026-10-05), alle Schritte; Schritt 12 (ACLs) nach [ADR 0007](adr/0007-mqtt-zugriff.md), siehe [Abschnitt 11](#11-stand-der-umsetzung)
 Basis: [ADR 0003](adr/0003-ingest-elt.md) (ELT), [ADR 0004](adr/0004-logging.md) (Logging, `ingest_events`), [ADR 0005](adr/0005-metriken.md) (Metriken), [ADR 0006](adr/0006-mqtt-ingest.md) (Messungen und Aufbau, angenommen), `datenspec` v0.3.0
 
 ## 1. Ziel
@@ -303,3 +303,39 @@ Jeder Schritt endet mit grünen Tests und `uv run tools/dev.py check`.
 | 10 | Doku: architecture.md §4.1/§4.4 auf den umgesetzten Stand, README (Ingestor starten), ADR 0006 auf den umgesetzten Stand | Review |
 | 11 | Nachmessung: `benchmarks/mqtt_ingest/run_e2e.py` mit dem echten Dienst statt des Prototyps; Ergebnisse in ADR 0006, M3 | Abnahmewerte aus Abschnitt 1 |
 | 12 | ACLs für den Broker (`password_file`, `acl_file`; Benutzer je Pico, nur der Laptop auf `cmd` und `thesis/laptop/#`, nur der Ingestor liest `thesis/#`). Nicht Teil des Ingestors, aber **Voraussetzung für die erste echte Messreihe**: Mit `allow_anonymous true` und 512 MiB Warteschlange kann jedes Gerät im Netz `raw_messages` und den RAM des Brokers füllen | Verbindung ohne Zugangsdaten wird abgewiesen; Pico darf nur unter seiner `device_id` publizieren |
+
+## 11. Stand der Umsetzung
+
+Umgesetzt am 2026-10-05, Schritte 1–11. Prüfung: `uv run tools/dev.py check` (Lint, Format, Typen, alle Tests einschließlich Integration) grün.
+
+| Teil | Dateien |
+|---|---|
+| geteilt | `src/pipeline/common/topics.py`, `decode.py`, `raw_store.py`, `lifecycle.py`; Konstanten in `config/pipeline.py` |
+| Ingestor | `src/pipeline/ingest_mqtt/`: `items.py` (`Received`, `IngestEvent`), `batching.py`, `rows.py` (`prepare`), `receiver.py`, `writer.py`, `events.py`, `metrics.py`, `service.py`, `__main__.py` |
+| Broker | `infra/mosquitto/mosquitto.conf`, `infra/mosquitto/start.sh`, `compose.yaml` (Dienst `mosquitto`), `.env.example` (`MQTT_PERSISTENCE`) |
+| Grafana | drei Panels (Queue, älteste unbestätigte Nachricht, Batchgröße) in `pipeline-gesundheit.json`, drei Alarmregeln in `provisioning/alerting/pipeline.yaml` (in einem Grafana-Container geladen geprüft) |
+| Tests | Unit: `test_topics`, `test_decode`, `test_batching`, `test_ingest_rows`, `test_ingest_receiver`, `test_ingest_writer`, `test_lifecycle`; Integration: `test_raw_store`, `test_ingest_mqtt` (8 Fälle aus 9.2), Fixtures in `tests/integration/conftest.py` und `containers.py` |
+| Messung | `benchmarks/mqtt_ingest/run_e2e.py --modes service`, Ergebnisse in ADR 0006, M5 |
+
+**Abweichungen vom Plan:**
+
+| Plan | umgesetzt | Grund |
+|---|---|---|
+| Übernahme erkannt an Reason Code 142 | DISCONNECT vom Server mit Code 142 **oder 0** | Mosquitto 2.1.2 schickt bei einer Übernahme ein DISCONNECT ohne Reason Code (= 0); im Integrationstest wechselten sich zwei Instanzen sonst jede Sekunde ab. Ein Broker-Neustart kommt nicht als DISCONNECT vom Server an (gemessen) |
+| `received.py` | `items.py` mit `Received` und `IngestEvent` | beide Arten liegen in derselben Queue (F1) |
+| `INGEST_FATAL_RETRIES = 5` | `INGEST_FATAL_RETRY_PAUSES_S = (1, 2, 4, 8, 16)` | Anzahl und Pausen an einer Stelle |
+| Grenzen von `pipeline_mqtt_store_duration_seconds` 1 ms … 10 s | dieselben Grenzen, feiner um 1 s (0,75; 1; 1,25; 1,5; 2; 3) | bei 1 s Batching liegen fast alle Werte dort; mit groben Grenzen war das p95 nicht aussagekräftig |
+| – | `DB_CONNECT_OPTIONS` (Connect-Timeout, TCP-Keepalive, `tcp_user_timeout`) | eine pausierte oder weggebrochene DB soll den Writer nicht unbegrenzt blockieren |
+| Container-Hilfen in `conftest.py` | `tests/integration/containers.py`; `benchmarks/` aus der Typprüfung genommen, Testordner als `ty`-Root | `ty` brach sonst an Warnungen (nicht auflösbare Importe) ab; `benchmarks/` laufen in eigener Umgebung |
+
+**Annahmen aus 8.4:**
+
+| Annahme | Ergebnis |
+|---|---|
+| SQLite-Plugin mit `global_plugin` übersteht einen Absturz | bestätigt: nach `docker kill` ist eine retained Nachricht mit `sqlite` noch da, mit `snapshot` verloren |
+| paho verwirft beim Neuverbinden noch nicht gesendete PUBACKs | bestätigt im Quelltext von paho 2.1 (`reconnect()` leert die Ausgangswarteschlange) und im Test „Broker-Neustart bei unbestätigtem Batch“ |
+| RAM des Brokers bei voller Warteschlange | offen; im Rückstau-Test (18.000 Nachrichten) unauffällig, volle 512 MiB nicht gemessen |
+| `client.ack()` aus dem Writer-Thread | ohne Auffälligkeiten in allen Tests; Sperre aus 4.3 umgesetzt |
+
+**Schritt 12 (ACLs)** umgesetzt nach [ADR 0007](adr/0007-mqtt-zugriff.md): `infra/mosquitto/acl`, Schalter `MQTT_AUTH` in `start.sh`, `src/pipeline/common/mqtt_auth.py` und `config/mqtt.py`, Befehl `uv run tools/dev.py mqtt-users`, Anmeldung des Ingestors, Tests `tests/integration/test_mqtt_acl.py`, `tests/unit/test_mqtt_auth.py`. Vorerst ohne Verschlüsselung.
+

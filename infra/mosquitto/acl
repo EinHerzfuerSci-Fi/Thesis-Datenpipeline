@@ -1,0 +1,37 @@
+# Zugriffsrechte des Brokers (docs/adr/0007-mqtt-zugriff.md), aktiv bei MQTT_AUTH=on.
+#
+# Benutzer und Passwörter stehen in .env und werden mit `uv run tools/dev.py mqtt-users`
+# zu data/mqtt/passwd. Was hier nicht erlaubt ist, ist verboten: Mit MQTT v5 antwortet
+# der Broker "not authorized", mit MQTT 3.1.1 verwirft er die Nachricht still.
+
+# Picos: Benutzername = device_id (16 Hex-Zeichen). Jeder Pico schreibt nur unter seiner
+# eigenen ID und liest nur seine Befehle. pattern-Zeilen gelten für alle Benutzer; für
+# ingestor, laptop und healthcheck ergeben sie nur Topics, die niemand liest.
+pattern write thesis/%u/data
+pattern write thesis/%u/tele
+pattern write thesis/%u/err
+pattern write thesis/%u/log
+pattern write thesis/%u/info
+pattern write thesis/%u/run
+pattern write thesis/%u/status
+pattern write thesis/%u/alert/+
+pattern write thesis/%u/cmd/ack
+pattern read thesis/%u/cmd
+pattern read thesis/all/cmd
+
+# MQTT-Ingestor: liest alles unter thesis/, schreibt nichts.
+user ingestor
+topic read thesis/#
+
+# Laptop-CLI: Befehle, Sessions, Annotationen, Tags; liest alles mit (Rückmeldungen,
+# Fehlersuche mit mosquitto_sub).
+user laptop
+topic write thesis/+/cmd
+topic write thesis/laptop/session
+topic write thesis/laptop/annotation
+topic write thesis/laptop/tag
+topic read thesis/#
+
+# Healthcheck in compose.yaml: nur die Betriebszeit des Brokers.
+user healthcheck
+topic read $SYS/broker/uptime

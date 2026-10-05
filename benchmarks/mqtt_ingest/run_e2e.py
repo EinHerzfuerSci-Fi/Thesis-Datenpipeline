@@ -1,4 +1,10 @@
-"""Ende-zu-Ende-Messung: simulierte Picos → Mosquitto → Ingestor-Prototyp → TimescaleDB.
+"""Ende-zu-Ende-Messung: simulierte Picos → Mosquitto → Ingestor → TimescaleDB.
+
+Varianten (``--modes``): ``naive``, ``batch``, ``batch_ack`` sind der Prototyp
+(``ingestor_proto.py``, ETL, schreibt auch die Datentabellen); ``service`` ist der echte
+Dienst ``python -m pipeline.ingest_mqtt`` aus dem Projekt (ELT, nur ``raw_messages``).
+Für ``service`` muss die Projektumgebung existieren (``uv sync`` im Wurzelverzeichnis);
+``--service-python`` zeigt auf deren Python.
 
 Szenarien:
 
@@ -16,23 +22,31 @@ Aufruf: ``python run_e2e.py steady --modes naive batch batch_ack --picos 3 --hz 
 
 import argparse
 import json
+import os
+import re
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 import psutil
 import psycopg
 import simulate
+from psycopg.conninfo import conninfo_to_dict
 from resources import container_cpu_s, container_mem_b
 
 HERE = Path(__file__).parent
+REPO = HERE.parents[1]
 BROKER_IMAGE = "eclipse-mosquitto:2.1.2-alpine"
 TRUNCATE = (
-    "TRUNCATE raw_messages, tcs_captures, measurements, runs, boots, devices CASCADE"
+    "TRUNCATE raw_messages, tcs_captures, measurements, runs, boots, devices,"
+    " ingest_events CASCADE"
 )
+_SERVICE_METRICS: dict[int, int] = {}
 
 
 def start_broker(conf: Path, image: str, port: int) -> str:
@@ -62,9 +76,101 @@ def start_broker(conf: Path, image: str, port: int) -> str:
     raise RuntimeError("Broker startet nicht")
 
 
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def start_service(args: argparse.Namespace, *, settle: bool) -> subprocess.Popen:
+    """Den echten Dienst mit Umgebung aus ``--dsn`` starten (ohne ``.env`` des Repos)."""
+    dsn = conninfo_to_dict(args.dsn)
+    port = _free_port()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("RAW_DB_", "MQTT_", "RESULTS_DB_"))
+    }
+    env |= {
+        "MQTT_HOST": "localhost",
+        "MQTT_PORT": str(args.mqtt_port),
+        "RAW_DB_HOST": str(dsn.get("host", "localhost")),
+        "RAW_DB_PORT": str(dsn.get("port", 5432)),
+        "RAW_DB_NAME": str(dsn["dbname"]),
+        "RAW_DB_USER": str(dsn["user"]),
+        "RAW_DB_PASSWORD": str(dsn["password"]),
+        "METRICS_PORT": str(port),
+    }
+    proc = subprocess.Popen(
+        [str(args.service_python), "-m", "pipeline.ingest_mqtt"],
+        env=env,
+        cwd=tempfile.gettempdir(),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    _SERVICE_METRICS[proc.pid] = port
+    if settle:
+        time.sleep(3.0)  # Import, DB, Verbindung, Abo
+    return proc
+
+
+def _metrics(port: int) -> str:
+    url = f"http://127.0.0.1:{port}/metrics"
+    with urllib.request.urlopen(url, timeout=2) as response:
+        return response.read().decode()
+
+
+def _quantile_ms(text: str, name: str, q: float) -> float | None:
+    """Quantil aus einem Prometheus-Histogramm, linear interpoliert wie in PromQL."""
+    buckets = sorted(
+        (float("inf") if le == "+Inf" else float(le), float(count))
+        for le, count in re.findall(
+            rf'^{name}_bucket{{le="([^"]+)"}} (\S+)$', text, re.MULTILINE
+        )
+    )
+    if not buckets or buckets[-1][1] == 0:
+        return None
+    rank = q * buckets[-1][1]
+    lower_le, lower_count = 0.0, 0.0
+    for le, count in buckets:
+        if count >= rank:
+            if le == float("inf"):
+                return lower_le * 1e3
+            share = (
+                (rank - lower_count) / (count - lower_count) if count > lower_count else 0
+            )
+            return (lower_le + (le - lower_le) * share) * 1e3
+        lower_le, lower_count = le, count
+    return None
+
+
+def _metric(text: str, name: str) -> float:
+    match = re.search(rf"^{name} (\S+)$", text, re.MULTILINE)
+    return float(match.group(1)) if match else 0.0
+
+
+def stop_service(proc: subprocess.Popen) -> dict:
+    """Kennzahlen aus dem Metrik-Endpunkt holen, dann per SIGTERM beenden."""
+    text = _metrics(_SERVICE_METRICS.pop(proc.pid))
+    rss = psutil.Process(proc.pid).memory_info().rss
+    proc.send_signal(signal.SIGTERM)
+    proc.wait(timeout=30)
+    name = "pipeline_mqtt_store_duration_seconds"
+    return {
+        # Aktueller statt maximaler RSS: der Dienst meldet kein Maximum.
+        "max_rss_b": rss,
+        "lat_p50_ms": _quantile_ms(text, name, 0.5),
+        "lat_p95_ms": _quantile_ms(text, name, 0.95),
+        "lat_max_ms": None,
+        "batches": _metric(text, "pipeline_mqtt_batch_messages_count"),
+    }
+
+
 def start_ingestor(
     args: argparse.Namespace, mode: str, *, settle: bool = True
 ) -> subprocess.Popen:
+    if mode == "service":
+        return start_service(args, settle=settle)
     cmd = [
         sys.executable,
         str(HERE / "ingestor_proto.py"),
@@ -91,13 +197,16 @@ def start_ingestor(
 
 
 def stop_ingestor(proc: subprocess.Popen) -> dict:
+    if proc.pid in _SERVICE_METRICS:
+        return stop_service(proc)
     proc.send_signal(signal.SIGINT)
     out, _ = proc.communicate(timeout=30)
     return json.loads(out.strip().splitlines()[-1])
 
 
 def stored(admin: psycopg.Connection) -> int:
-    return admin.execute("SELECT count(*) FROM raw_messages").fetchone()[0]
+    row = admin.execute("SELECT count(*) FROM raw_messages").fetchone()
+    return row[0] if row else 0
 
 
 def wait_drained(admin: psycopg.Connection, expected: int, timeout: float) -> float:
@@ -177,7 +286,20 @@ def backlog(args: argparse.Namespace, mode: str, db_cid: str, admin) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("scenario", choices=("steady", "backlog"))
-    ap.add_argument("--modes", nargs="+", default=["naive", "batch", "batch_ack"])
+    ap.add_argument(
+        "--modes",
+        nargs="+",
+        choices=("naive", "batch", "batch_ack", "service"),
+        default=["naive", "batch", "batch_ack"],
+    )
+    ap.add_argument(
+        "--service-python",
+        type=Path,
+        default=REPO
+        / ".venv"
+        / ("Scripts/python.exe" if os.name == "nt" else "bin/python"),
+        help="Python der Projektumgebung für --modes service",
+    )
     ap.add_argument("--writer", default="copy")
     ap.add_argument("--picos", type=int, default=3)
     ap.add_argument("--hz", type=float, default=10)

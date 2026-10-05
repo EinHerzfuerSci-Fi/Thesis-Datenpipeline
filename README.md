@@ -53,6 +53,11 @@ Wo sich die Shells unterscheiden, stehen beide Varianten da. Details zur Archite
    PostgreSQL nur beim ersten Anlegen des Volumes; später geändert wirken sie erst nach
    einem neuen Volume. Die Passwörter der Rollen setzt `migrate` bei jedem Lauf.
 
+   Der Broker verlangt standardmäßig eine Anmeldung (`MQTT_AUTH=on`,
+   [ADR 0007](docs/adr/0007-mqtt-zugriff.md)): `MQTT_INGESTOR_PASSWORD`,
+   `MQTT_LAPTOP_PASSWORD`, `MQTT_HEALTHCHECK_PASSWORD` und je Pico
+   `MQTT_PICO_<device_id>` setzen. `up` macht daraus `data/mqtt/passwd`.
+
 ### Image bauen
 
 Den Token nur für die Sitzung setzen, verdeckt eingeben, nicht in Dateien speichern:
@@ -91,7 +96,7 @@ uv run tools/dev.py migrate
 ```
 
 `up` startet Datenbanken, Broker, Grafana und Prometheus. Die Pipeline-Dienste (Profil
-`pipeline`) sind noch nicht implementiert und werden noch nicht gestartet.
+`pipeline`) startet `up` nicht; umgesetzt ist bisher der MQTT-Ingestor (siehe unten).
 
 | Dienst | Adresse |
 |---|---|
@@ -101,12 +106,67 @@ uv run tools/dev.py migrate
 | Ergebnis-DB | `localhost:5433` |
 | MQTT-Broker | `localhost:1883` |
 
+### MQTT-Ingestor
+
+Speichert jede Nachricht unter `thesis/#` unverändert in `raw_messages` und bestätigt sie
+dem Broker erst nach dem Commit ([ADR 0006](docs/adr/0006-mqtt-ingest.md)). Im Container
+(nach `build`, `up` und `migrate`):
+
+```bash
+docker compose --profile pipeline up -d ingestor
+```
+
+Oder lokal aus der Entwicklungsumgebung, gegen die Container aus `up`. `.env` enthält als
+`RAW_DB_USER` den Superuser; der Ingestor soll sich aber mit seinen eigenen Rollen bei DB
+und Broker anmelden:
+
+```bash
+env RAW_DB_USER=ingestor RAW_DB_PASSWORD="$(grep '^RAW_DB_INGESTOR_PASSWORD=' .env | cut -d= -f2-)" \
+  MQTT_USERNAME=ingestor MQTT_PASSWORD="$(grep '^MQTT_INGESTOR_PASSWORD=' .env | cut -d= -f2-)" \
+  uv run python -m pipeline.ingest_mqtt
+```
+
+```powershell
+$env:RAW_DB_USER = "ingestor"
+$env:RAW_DB_PASSWORD = ((Get-Content .env | Select-String '^RAW_DB_INGESTOR_PASSWORD=') -split '=', 2)[1]
+$env:MQTT_USERNAME = "ingestor"
+$env:MQTT_PASSWORD = ((Get-Content .env | Select-String '^MQTT_INGESTOR_PASSWORD=') -split '=', 2)[1]
+uv run python -m pipeline.ingest_mqtt
+```
+
+Es darf nur **ein** Ingestor laufen: Startet ein zweiter, übernimmt er die Session beim
+Broker, und der erste beendet sich mit CRITICAL „Session von anderer Instanz übernommen“.
+Strg+C bzw. `docker compose stop ingestor` beendet ihn geordnet.
+
+Der Broker speichert Sessions und Warteschlangen je nach `MQTT_PERSISTENCE` in `.env`:
+`sqlite` (Standard, übersteht Abstürze), `snapshot` oder `none`. Nach einer Änderung
+`uv run tools/dev.py up` erneut ausführen; ein Wechsel übernimmt keine alten Sessions.
+
+### Broker: Anmeldung und neue Picos
+
+Ein neuer Pico braucht einen Benutzer am Broker:
+
+1. In `.env` eine Zeile `MQTT_PICO_<device_id>=<passwort>` (mindestens 6 Zeichen).
+2. `uv run tools/dev.py mqtt-users` (erzeugt `data/mqtt/passwd`, startet den Broker neu).
+3. Dasselbe Passwort mit Benutzername = `device_id` in die Firmware des Picos.
+
+Mitlesen mit dem Benutzer `laptop`:
+
+```bash
+mosquitto_sub -h localhost -u laptop -P '<MQTT_LAPTOP_PASSWORD>' -t 'thesis/#' -v
+```
+
+Der Simulator (`picosim`) meldet sich ohne Zugangsdaten an. Für Läufe gegen den lokalen
+Stack `MQTT_AUTH=off` in `.env` setzen und `uv run tools/dev.py up`; Broker und Ingestor
+warnen dann im Log, dass jedes Gerät im Netz alles darf.
+
 ### Alle Befehle
 
 | Befehl | macht |
 |---|---|
 | `uv run tools/dev.py build` | Image bauen (braucht `GITHUB_TOKEN`) |
-| `uv run tools/dev.py up` | Infrastruktur starten und warten, bis sie bereit ist |
+| `uv run tools/dev.py up` | Passwortdatei des Brokers erzeugen, Infrastruktur starten und warten, bis sie bereit ist |
+| `uv run tools/dev.py mqtt-users` | Benutzer des Brokers aus `.env` übernehmen, Broker neu starten |
 | `uv run tools/dev.py migrate` | Migrationen der Rohdaten-DB anwenden |
 | `uv run tools/dev.py down` | alles stoppen, Daten (Volumes) bleiben |
 | `uv run tools/dev.py reset-raw-db` | Rohdaten-DB **mit allen Daten löschen**, neu anlegen und migrieren (mit Rückfrage) |
@@ -118,13 +178,13 @@ uv run tools/dev.py migrate
 ### Logs
 
 Die Dienste loggen JSON pro Zeile; lesen z. B. mit `jq` oder den Werkzeugen der IDE.
-`migrate` gibt seine Zeilen direkt im Terminal aus. Dauerhaft laufende Dienste (sobald es
-sie gibt, z. B. `processor`) liest man so:
+`migrate` gibt seine Zeilen direkt im Terminal aus. Dauerhaft laufende Dienste liest man so:
 
 ```bash
-docker compose logs -f --no-log-prefix processor
+docker compose logs -f --no-log-prefix ingestor
 ```
 
 Konzept: [`docs/adr/0004-logging.md`](docs/adr/0004-logging.md), Metriken und Alarme:
 [`docs/adr/0005-metriken.md`](docs/adr/0005-metriken.md), MQTT-Ingest:
-[`docs/adr/0006-mqtt-ingest.md`](docs/adr/0006-mqtt-ingest.md).
+[`docs/adr/0006-mqtt-ingest.md`](docs/adr/0006-mqtt-ingest.md), Zugriffsschutz des Brokers:
+[`docs/adr/0007-mqtt-zugriff.md`](docs/adr/0007-mqtt-zugriff.md).

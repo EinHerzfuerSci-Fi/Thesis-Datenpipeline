@@ -4,6 +4,12 @@ Messungen zu [ADR 0006](../../docs/adr/0006-mqtt-ingest.md). Kein Produktivcode:
 Prototyp schreibt nur `data`-Nachrichten und kennt weder Laufzeit-Logik (`run`, `info`,
 Timeouts) noch Metriken.
 
+**Stand 2026-10-05:** Der Prototyp folgt dem früheren Ansatz (ETL, schreibt auch
+`measurements` und `tcs_captures`) und läuft gegen die aktuellen Migrationen nicht mehr
+(`created_at` ohne Default, Rolle `ingestor` darf nur anlanden). Seine Messungen (M1–M4)
+bleiben als Grundlage stehen. Nachgemessen wird der echte Dienst mit
+`run_e2e.py --modes service` (M5).
+
 | Datei | Inhalt |
 |---|---|
 | `payloads.py` | realistische `data`-Nachrichten (Schema v2, 4 TCS3448-Messungen, ~1,4 KB) |
@@ -12,6 +18,7 @@ Timeouts) noch Metriken.
 | `bench_parse.py` | CPU pro Nachricht für JSON-Decoder und Pydantic-Validierung |
 | `bench_db.py` | Schreibstrategien × Batchgröße gegen die echte Rohdaten-DB |
 | `ingestor_proto.py` | Ingestor-Prototyp, Varianten `naive`, `batch`, `batch_ack` |
+| `run_e2e.py --modes service` | startet statt des Prototyps `python -m pipeline.ingest_mqtt` aus `.venv` des Projekts (vorher `uv sync` im Wurzelverzeichnis) |
 | `simulate.py` | simulierte Picos, je ein MQTT-Client, QoS 1 |
 | `run_e2e.py` | Szenarien `steady` und `backlog`: Picos → Mosquitto → Ingestor → DB |
 | `mosquitto/tuned.conf` | Broker-Konfiguration mit den Grenzen aus ADR 0003 |
@@ -24,8 +31,8 @@ Timeouts) noch Metriken.
 - **uv**; es holt Python 3.14 bei Bedarf selbst (`uv python install 3.14`). Ein
   Release-Candidate von 3.14 reicht nicht, Pydantic 2.13 braucht die finale Version.
 - **Lesezugriff auf `Thesis-Datenspec`** über die normalen Git-Zugangsdaten: Die Benchmarks
-  brauchen `datenspec` v0.3.0 (Schema v2), das Projekt pinnt noch v0.1.0. Deshalb laufen
-  sie in einer eigenen Umgebung neben dem Projekt (`uv run --no-project`).
+  brauchen `datenspec` v0.3.0 (Schema v2) und zusätzlich `orjson`, `msgspec`, `psutil`.
+  Deshalb laufen sie in einer eigenen Umgebung neben dem Projekt (`uv run --no-project`).
 
 Die Messung belegt die Ports **5434** (DB) und **1884** (Broker), damit sie neben dem
 Stack aus `compose.yaml` (5432, 1883) laufen kann. Sie startet eigene Container `tsdb`
@@ -84,6 +91,7 @@ Cache von uv.
 | `bench run_e2e.py steady --picos 3 --hz 1 --duration 60 --modes naive batch_ack "${E2E[@]}"` | M3: erwartete Last | ~3 min |
 | `bench run_e2e.py steady --picos 30 --hz 10 --duration 30 --modes naive batch_ack "${E2E[@]}"` | M3: Stresstest | ~2 min |
 | `bench run_e2e.py backlog --picos 30 --hz 10 --duration 60 --modes naive batch_ack "${E2E[@]}"` | M3: Rückstau abbauen | ~4 min |
+| `bench run_e2e.py steady --picos 3 --hz 10 --duration 60 --modes service --broker-conf ../../infra/mosquitto/mosquitto.conf "${E2E[@]}"` | M5: echter Dienst bei 30 Nachr./s (ebenso `--hz 1`, `--picos 30`, `backlog`) | ~1,5 min |
 | `bench run_e2e.py backlog --picos 3 --hz 10 --duration 60 --modes batch_ack --broker-conf ../../infra/mosquitto/mosquitto.conf "${E2E[@]}"` | M4: Verlust mit Repo-Konfiguration | ~1,5 min |
 | `bench run_e2e.py steady --picos 3 --hz 10 --duration 60 --modes batch_ack --protocol v311 --broker-conf ../../infra/mosquitto/mosquitto.conf "${E2E[@]}"` | M4: Inflight-Grenze bei MQTT 3.1.1 | ~1,5 min |
 

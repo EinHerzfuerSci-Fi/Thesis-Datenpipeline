@@ -179,7 +179,8 @@ log.info("SD-Import abgeschlossen", extra={"status": "complete"})
 | `ingestor` | Verbindung unerwartet getrennt | WARNING | `reason` |
 | `ingestor` | Verbindungsversuch gescheitert | WARNING, jeder Versuch | `reason` |
 | `ingestor` | Trennung beim eigenen Stopp (**ADR 0006**) | INFO | |
-| `ingestor` | Session von anderer Instanz übernommen (Reason Code 142), Dienst beendet sich (**ADR 0006**) | CRITICAL | `reason` |
+| `ingestor` | Start mit `MQTT_AUTH=off`: Broker ohne Anmeldung (**ADR 0007**) | WARNING | |
+| `ingestor` | Session von anderer Instanz übernommen (DISCONNECT vom Server mit Code 142 oder, wie bei Mosquitto 2.1.2, ohne Code), Dienst beendet sich (**ADR 0006**) | CRITICAL | `reason` |
 | `ingestor` | Ereignis für `ingest_events` nicht schreibbar, verworfen (**ADR 0006**) | ERROR | `event` |
 | `ingestor` | Schema-, Rechte- oder Programmfehler beim Schreiben; nach 5 Versuchen Ende (**ADR 0006**) | ERROR, zuletzt CRITICAL | |
 | `sd-importer` | Datei erkannt | INFO | Dateiname |

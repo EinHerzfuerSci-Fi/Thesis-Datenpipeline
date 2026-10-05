@@ -92,10 +92,13 @@ markers = [
 
 [tool.ty.environment]
 python-version = "3.14"
-root = ["src", "simulator/src"]
+# tests/unit und tests/integration: Hilfsmodule der Tests (ingest_helpers, containers),
+# die pytest über den Ordner des Tests findet.
+root = ["src", "simulator/src", "tests/unit", "tests/integration"]
 
 [tool.ty.src]
-exclude = ["data"]
+# benchmarks/ läuft in einer eigenen Umgebung (uv run --no-project, siehe dessen README).
+exclude = ["data", "benchmarks"]
 
 [tool.ty.rules]
 # Untypisierte Drittbibliotheken (paho-mqtt, testcontainers, jupyter) lösen

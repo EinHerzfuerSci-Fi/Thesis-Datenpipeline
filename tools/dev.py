@@ -13,9 +13,12 @@ from typing import Annotated
 
 import typer
 
+from pipeline.common.mqtt_auth import MqttUsersError, hash_password_file, users_from_env
 from pipeline.common.version import git_commit
 
 ROOT = Path(__file__).resolve().parent.parent
+# Gehashte Passwörter des Brokers; Compose bindet data/mqtt/ in den Broker ein.
+MQTT_PASSWD = ROOT / "data" / "mqtt" / "passwd"
 
 app = typer.Typer(
     add_completion=False,
@@ -64,10 +67,73 @@ def build() -> None:
     )
 
 
+def env_values() -> dict[str, str]:
+    """Werte aus .env, überschrieben von der Umgebung (wie bei Compose)."""
+    values: dict[str, str] = {}
+    env_file = ROOT / ".env"
+    if env_file.exists():
+        for raw in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            values[key.strip()] = value.strip().strip("\"'")
+    return values | dict(os.environ)
+
+
+def write_mqtt_passwd() -> bool:
+    """data/mqtt/passwd aus .env erzeugen; False bei MQTT_AUTH=off (nicht nötig)."""
+    env = env_values()
+    if env.get("MQTT_AUTH", "on") == "off":
+        typer.echo("MQTT_AUTH=off: Broker ohne Anmeldung, keine Passwortdatei.", err=True)
+        return False
+    try:
+        users = users_from_env(env)
+        content = hash_password_file(users)
+    except MqttUsersError as exc:
+        typer.echo(f"MQTT-Benutzer: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    MQTT_PASSWD.parent.mkdir(parents=True, exist_ok=True)
+    tmp = MQTT_PASSWD.with_suffix(".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.chmod(0o600)
+    tmp.replace(MQTT_PASSWD)
+    picos = sum(1 for user in users if user not in ("ingestor", "laptop", "healthcheck"))
+    typer.echo(
+        f"{MQTT_PASSWD.relative_to(ROOT)}: {len(users)} Benutzer, davon {picos} Picos",
+        err=True,
+    )
+    return True
+
+
 @app.command()
 def up() -> None:
-    """Infrastruktur starten: Datenbanken, Broker, Grafana, Prometheus."""
+    """Infrastruktur starten: Datenbanken, Broker, Grafana, Prometheus.
+
+    Erzeugt vorher die Passwortdatei des Brokers aus .env (außer bei MQTT_AUTH=off).
+    """
+    write_mqtt_passwd()
     compose("up", "-d", "--wait")
+
+
+@app.command("mqtt-users")
+def mqtt_users() -> None:
+    """Benutzer des Brokers aus .env übernehmen (MQTT_*_PASSWORD, MQTT_PICO_<ID>).
+
+    Schreibt data/mqtt/passwd und startet den Broker neu, falls er läuft. Nötig nach
+    jedem neuen Pico oder geänderten Passwort.
+    """
+    if not write_mqtt_passwd():
+        return
+    running = subprocess.run(
+        ["docker", "compose", "ps", "-q", "mosquitto"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    if running:
+        compose("restart", "mosquitto")
 
 
 @app.command()

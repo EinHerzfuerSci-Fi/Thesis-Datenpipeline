@@ -1,7 +1,7 @@
 # ADR 0006: MQTT-Ingest schnell und ressourcenschonend
 
 Stand: 2026-10-05
-Status: angenommen (2026-10-05)
+Status: angenommen und umgesetzt (2026-10-05)
 
 Grundlage sind [`docs/architecture.md`](../architecture.md) §4.1 und §4.4, [ADR 0001](0001-rohdaten-db.md), [ADR 0002](0002-rohdaten-db-spalten.md), [ADR 0003](0003-ingest-elt.md) (Ingest als ELT), [ADR 0004](0004-logging.md) (Logging, `ingest_events`) und [ADR 0005](0005-metriken.md) (Metriken). Dieses Dokument untersucht, wie der MQTT-Ingestor (`src/pipeline/ingest_mqtt/`) Nachrichten schnell und mit wenig CPU, Arbeitsspeicher und Schreiblast in die Rohdaten-DB bringt, ohne die Zusagen der Architektur (keine stillen Verluste, Rohdaten unverändert) aufzuweichen. Die Optionen sind, soweit möglich, gemessen; Skripte und Anleitung liegen in [`benchmarks/mqtt_ingest/`](../../benchmarks/mqtt_ingest/). Der Plan für die Umsetzung steht in [`docs/plan-mqtt-ingest.md`](../plan-mqtt-ingest.md).
 
@@ -140,6 +140,25 @@ Mosquitto 2.1.2 (aus der kommentierten `mosquitto.conf` und dem Quellcode der Ve
 | `autosave_interval` | 1800 s | Mit `persistence true` schreibt Mosquitto seinen Zustand (Sessions, Warteschlangen, retained) nur alle 30 min und beim Beenden. Ein Absturz des Brokers verliert, was seitdem auflief. |
 | `persist_sqlite`-Plugin | – (neu in 2.1) | Schreibt laufend in SQLite, Standard `flush_period` 5 s. Im offiziellen Image enthalten (`/usr/lib/mosquitto_persist_sqlite.so`). |
 
+### M5: Nachmessung mit dem umgesetzten Dienst
+
+`run_e2e.py --modes service` startet statt des Prototyps `python -m pipeline.ingest_mqtt` (Broker mit `infra/mosquitto/mosquitto.conf`, DB mit den aktuellen Migrationen). Gemessen am 2026-10-05 auf einem Mac (Apple Silicon) mit Docker Desktop: DB und Broker laufen dort in einer VM, die absoluten Werte sind **nicht** direkt mit M3 (Linux) vergleichbar. Der Prototyp lässt sich gegen das aktuelle Schema nicht mehr ausführen (schreibt Datentabellen ohne `created_at`, die Rolle `ingestor` darf das nicht mehr); ein Vergleich auf demselben Rechner war deshalb nicht möglich.
+
+| Szenario | Ingestor CPU | DB CPU | Broker CPU | Ingestor RAM | Latenz p50 / p95 | Verlust |
+|---|---|---|---|---|---|---|
+| 3 × 1 Hz, 60 s | 0,2 % | 0,9 % | 0,1 % | 48 MB | 1,02 s / 1,23 s | 0 |
+| 3 × 10 Hz, 60 s | 0,9 % | 1,1 % | 0,4 % | 49 MB | 0,55 s / 1,09 s | 0 |
+| 30 × 10 Hz, 30 s | 2,0 % | 2,3 % | 1,1 % | 54 MB | 0,57 s / 1,12 s | 0 |
+
+| Rückstau | gespeichert | Dauer ab Prozessstart | Rate | Batches | Ingestor RAM |
+|---|---|---|---|---|---|
+| 18.000 (30 × 10 Hz, 60 s) | 18.000 | 2,3 s | ~7.750/s | 19 (Ø ~950) | 65 MB |
+
+- Ingestor und DB brauchen bei der Obergrenze von 30 Nachrichten/s zusammen ~2 % eines Kerns; M3 (ETL-Prototyp, Linux) lag bei ~4 %.
+- Der Rückstau wird ~4× schneller abgebaut als mit dem Prototyp (M3: ~1.800/s), weil nur noch `raw_messages` geschrieben wird.
+- Bei 3 × 1 Hz senden die Picos gleichzeitig; die Nachrichten eines Takts warten dann fast die ganze Frist, der Median liegt bei ~1 s. Das ist die gewollte Obergrenze aus I4.
+- Latenzen aus dem Histogramm `pipeline_mqtt_store_duration_seconds`, linear interpoliert; RAM ist der Stand beim Beenden.
+
 ## Optionen
 
 ### I1. Umsetzung: eigener Python-Dienst
@@ -243,7 +262,7 @@ Damit die FKs (ADR 0001, B2) greifen, muss es zu jeder Zeile `devices`, `boots` 
 
 Auf Ingestor-Seite: feste Client-ID, `clean_start=False` mit `SessionExpiryInterval` (7 Tage) und `Receive Maximum` = 2000 (2 × `max_batch`). Letzteres begrenzt auch den Speicher des Ingestors bei Rückstau: Beim Abbau von 18.000 Nachrichten wuchs er mit 65535 auf ~90 MB, weil der Broker alles auf einmal zustellte, mit 2000 nur auf ~76 MB bei gleicher Dauer (M3).
 
-Die Benchmark-Konfiguration [`benchmarks/mqtt_ingest/mosquitto/tuned.conf`](../../benchmarks/mqtt_ingest/mosquitto/tuned.conf) lädt das Plugin mit `plugin` statt `global_plugin` und wurde nicht mit einem Broker-Neustart geprüft; das holt der Integrationstest „Broker-Persistenz“ nach.
+**Geprüft (2026-10-05):** Retained-Nachricht veröffentlichen, 6 s warten, Broker mit `docker kill` hart beenden und neu starten: mit `sqlite` ist die Nachricht noch da, mit `snapshot` verloren. Das Plugin lädt mit `global_plugin` im Image 2.1.2. Die Integrationstests „Broker-Neustart bei unbestätigtem Batch“ und „Rückstau und Broker-Persistenz“ laufen mit `sqlite` ohne Verlust.
 
 ### I10. Außerhalb dieses Repos: Pico-Seite
 
@@ -278,7 +297,7 @@ Writer-Schleife:
 - **DB nicht erreichbar:** neu verbinden mit Backoff (`DbOutage`, ADR 0004, D3), denselben Batch erneut schreiben, nichts bestätigen. Der Broker hält die Nachrichten; `Receive Maximum` begrenzt, wie viele im Ingestor auflaufen. War der Ausgang des Commits unbekannt (Verbindung beim Commit gerissen), kann der Batch doppelt in `raw_messages` landen; der `processor` erkennt das.
 - **Eine Zeile verletzt eine Bedingung von `raw_messages`:** Mit der Dekodierung und der Prüfung der `device_id` aus dem Topic sollte das nicht vorkommen. Tritt es doch auf, wird der Batch zurückgerollt und halbiert, bis die Nachricht gefunden ist. Für sie wird eine Ersatzzeile gespeichert (`device_id` `NULL`, `payload` als Base64 der Originalbytes, `decode_note` mit Grund und SQLSTATE) und bestätigt; scheitert auch das, CRITICAL und Ende ohne Ack.
 - **Schema-, Rechte- oder Programmfehler** (`ProgrammingError`, `NotSupportedError`, `InternalError`, eigene Ausnahmen): nichts bestätigen, 5 Versuche mit wachsender Pause (~30 s), dann CRITICAL und Ende mit Exit 1; der Broker hält die Nachrichten. Vorübergehende Fehler (`OperationalError`, auch SQLSTATE-Klasse 53) werden unbegrenzt wiederholt ([Plan](../plan-mqtt-ingest.md), 4.5).
-- **Session von anderer Instanz übernommen** (Reason Code 142): nicht neu verbinden, CRITICAL und Ende. Zwei Ingestoren mit derselben Client-ID würden sich sonst endlos gegenseitig trennen.
+- **Session von anderer Instanz übernommen:** nicht neu verbinden, CRITICAL und Ende. Zwei Ingestoren mit derselben Client-ID würden sich sonst endlos gegenseitig trennen (im Test beobachtet: jede Sekunde). Mosquitto 2.1.2 schickt dabei ein DISCONNECT **ohne** Reason Code, das nach MQTT 5 als 0 („Normal disconnection“) gilt, statt 142; nur das Broker-Log nennt „session taken over“. Erkannt wird die Übernahme deshalb an einem DISCONNECT vom Server mit Code 0 oder 142. Ein Neustart des Brokers kommt nicht als DISCONNECT vom Server an (gemessen: Code 128, ohne Paket) und führt weiter zum Neuverbinden.
 - **Beenden (SIGTERM):** laufenden Batch beenden, was in der Queue liegt schreiben und bestätigen, dann `DISCONNECT` und auf `on_disconnect` warten, dann den Rest der Queue samt `disconnected` und als letztes Ereignis `stop` schreiben. So steht `disconnected` immer vor `stop`, und `ingest_connections` erkennt einen geordneten Stopp. Die Session bleibt dank `SessionExpiryInterval` erhalten; was nach dem Leeren der Queue noch kam, ist gespeichert, aber nicht bestätigt, und kommt beim nächsten Start erneut.
 
 **Metriken:** ADR 0005, B2, dazu Füllstand der Queue, Batchgröße und Alter der ältesten unbestätigten Nachricht.
@@ -287,16 +306,13 @@ Writer-Schleife:
 
 ## Folgen
 
-- Latenz bis zur DB ~0,5 s (Median), höchstens ~1 s plus Schreibdauer. Für Grafana-Dashboards mit einigen Sekunden Aktualisierung unkritisch; hinzu kommt der Verzug des `processor`.
-- Bei der Obergrenze von 30 Nachrichten/s höchstens ~4 % eines Kerns für Ingestor und DB (ETL-Prototyp, M3); der Ingestor nach ADR 0003 braucht weniger.
+- Latenz bis zur DB ~0,5 s (Median), höchstens ~1 s plus Schreibdauer (M5). Für Grafana-Dashboards mit einigen Sekunden Aktualisierung unkritisch; hinzu kommt der Verzug des `processor`.
+- Bei der Obergrenze von 30 Nachrichten/s ~2 % eines Kerns für Ingestor und DB (M5), Ingestor ~50 MB RAM.
 - Keine Nachricht ist bestätigt, die nicht in der DB steht. Nach einem Absturz des Ingestors kommen Wiederholungen mit DUP-Flag in `raw_messages`; der `processor` markiert sie als `duplicate`.
 - `infra/mosquitto/mosquitto.conf` muss angepasst werden (I9), sonst verliert der Broker bei einem Ausfall des Ingestors von mehr als ~33 s Daten (bei 30/s).
 
 ## Offene Punkte
 
-- Umsetzung nach [`docs/plan-mqtt-ingest.md`](../plan-mqtt-ingest.md); dort auch die Fragen, die noch zu entscheiden sind.
-- `infra/mosquitto/mosquitto.conf` und `start.sh` nach I9 umsetzen; RAM-Bedarf der Warteschlange im Rückstau-Test messen.
-- Annahmen vor dem Betrieb prüfen ([Plan](../plan-mqtt-ingest.md), 8.4), u. a. dass paho beim Neuverbinden alte PUBACKs verwirft.
-- ACLs für den Broker vor der ersten echten Messreihe: Mit `allow_anonymous true` und 512 MiB Warteschlange kann jedes Gerät im Netz `raw_messages` und den RAM des Brokers füllen.
-- Nach der Umsetzung mit dem echten Dienst nachmessen (`benchmarks/mqtt_ingest/`), nach der ersten echten Messreihe auf dem Pipeline-Host erneut.
+- ACLs für den Broker: umgesetzt in [ADR 0007](0007-mqtt-zugriff.md); vorerst ohne Verschlüsselung.
+- Nach der ersten echten Messreihe auf dem Pipeline-Host nachmessen (`run_e2e.py --modes service`), auch den RAM des Brokers bei voller Warteschlange.
 - Die Abwägungen I7 und I8 sowie die Messungen zu den Datentabellen (M2) in den Plan für den `processor` übernehmen.

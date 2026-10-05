@@ -1,0 +1,108 @@
+"""Fixtures für Integrationstests gegen echte Container (Marker ``integration``).
+
+- ``raw_db``: TimescaleDB mit den Migrationen aus ``db/raw/``, vor jedem Test geleert
+- ``broker``: Mosquitto mit ``infra/mosquitto/``, pro Test neu und auf festem Port
+"""
+
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from containers import (
+    DB_NAME,
+    MQTT_PASSWORDS,
+    REPO,
+    SUPERUSER,
+    TIMESCALE_IMAGE,
+    Broker,
+    RawDb,
+    free_port,
+    password,
+    start_broker,
+    wait_for_db,
+    wait_for_port,
+)
+from pydantic import SecretStr
+
+from pipeline.common.config.db import RawDbSettings
+from pipeline.common.mqtt_auth import SERVICE_USERS, hash_password_file, users_from_env
+from pipeline.migrate import MigrateRawDbSettings, apply_migrations, bootstrap
+
+
+@pytest.fixture(scope="session")
+def raw_db_session() -> Iterator[RawDb]:
+    from testcontainers.core.container import DockerContainer
+
+    port = free_port()
+    container = (
+        DockerContainer(TIMESCALE_IMAGE)
+        .with_env("POSTGRES_DB", DB_NAME)
+        .with_env("POSTGRES_USER", SUPERUSER)
+        .with_env("POSTGRES_PASSWORD", password(SUPERUSER))
+        .with_env("TIMESCALEDB_TELEMETRY", "off")
+        .with_bind_ports(5432, port)
+    )
+    with container:
+        db = RawDb("127.0.0.1", port, container)
+        network = db.network()
+        superuser = RawDbSettings(
+            name=DB_NAME, user=SUPERUSER, password=SecretStr(password(SUPERUSER))
+        )
+        wait_for_db(network, superuser)
+        # Erst stabil, wenn die Initialisierung durch ist: kurz nachprüfen.
+        time.sleep(1)
+        wait_for_db(network, superuser)
+        settings = MigrateRawDbSettings(
+            name=DB_NAME,
+            user=SUPERUSER,
+            password=SecretStr(password(SUPERUSER)),
+            migrator_password=SecretStr(password("migrator")),
+            ingestor_password=SecretStr(password("ingestor")),
+            processor_password=SecretStr(password("processor")),
+            evaluator_password=SecretStr(password("evaluator")),
+            grafana_ro_password=SecretStr(password("grafana_ro")),
+        )
+        db_dir = REPO / "db" / "raw"
+        bootstrap(network, settings, db_dir)
+        apply_migrations(network, settings, db_dir)
+        yield db
+
+
+@pytest.fixture
+def raw_db(raw_db_session: RawDb) -> RawDb:
+    """Rohdaten-DB, vor jedem Test geleert (Tabellen der Ingest-Dienste)."""
+    with raw_db_session.connect() as conn:
+        conn.execute("TRUNCATE raw_messages, imports, ingest_events")
+    return raw_db_session
+
+
+@pytest.fixture
+def broker() -> Iterator[Broker]:
+    container, port = start_broker()
+    with container:
+        wait_for_port("127.0.0.1", port)
+        yield Broker("127.0.0.1", port, container)
+
+
+@pytest.fixture(scope="session")
+def mqtt_auth_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Ordner mit ``passwd`` für ``MQTT_PASSWORDS``, erzeugt wie ``tools/dev.py``."""
+    env = {f"MQTT_{u.upper()}_PASSWORD": MQTT_PASSWORDS[u] for u in SERVICE_USERS}
+    env |= {
+        f"MQTT_PICO_{user.upper()}": pw
+        for user, pw in MQTT_PASSWORDS.items()
+        if user not in SERVICE_USERS
+    }
+    directory = tmp_path_factory.mktemp("mqtt-auth")
+    (directory / "passwd").write_text(hash_password_file(users_from_env(env)))
+    return directory
+
+
+@pytest.fixture
+def auth_broker(mqtt_auth_dir: Path) -> Iterator[Broker]:
+    """Broker mit MQTT_AUTH=on und den ACLs aus ``infra/mosquitto/acl``."""
+    container, port = start_broker(auth="on", auth_dir=mqtt_auth_dir)
+    with container:
+        wait_for_port("127.0.0.1", port)
+        yield Broker("127.0.0.1", port, container)
