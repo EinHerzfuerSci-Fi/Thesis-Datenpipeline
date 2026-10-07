@@ -1,7 +1,7 @@
 # Plan: Verarbeitung (`processor`)
 
 Stand: 2026-10-06
-Status: alle Fragen entschieden (2026-10-06), siehe [Abschnitt 2](#2-entscheidungen-2026-10-06) und [Abschnitt 13](#13-offene-fragen); Schritte 1–2 umgesetzt
+Status: alle Fragen entschieden (2026-10-06), siehe [Abschnitt 2](#2-entscheidungen-2026-10-06) und [Abschnitt 13](#13-offene-fragen); Schritte 1–3 umgesetzt
 Basis: [ADR 0002](adr/0002-rohdaten-db-spalten.md) (Spalten, Schlüssel, Zeit), [ADR 0003](adr/0003-ingest-elt.md) (ELT, `raw_processing`, SD-Abschluss, Neuaufbau), [ADR 0004](adr/0004-logging.md) (A2, D2), [ADR 0005](adr/0005-metriken.md) (A4, B4, C2), [ADR 0006](adr/0006-mqtt-ingest.md) (I7, I8, M2), [`plan-mqtt-ingest.md`](plan-mqtt-ingest.md) (8.5), [`plan-simulator.md`](plan-simulator.md) (Schritt 3), `datenspec` v0.3.0
 
 ## 1. Ziel
@@ -139,7 +139,7 @@ Innerhalb eines Batches werden die Nachrichten in Sortierreihenfolge abgebildet;
 | `status` | Payload ist `online` oder `offline` | `error`/`schema`, `error_code` = `status_value` |
 | `json` | `validate_json` meldet `json_invalid` (auch abgeschnittene letzte SD-Zeile) | `error`/`json`, `error_code` = Pydantic-Fehlertyp |
 | `schema` | `record_adapter.validate_json` (Absender Pico oder SD) bzw. `laptop_adapter.validate_json` (Absender Laptop); `v` außerhalb, `k` fehlt, Felder | `error`/`schema`, `error_code` = Typ des ersten Pydantic-Fehlers, `error` = gekürzte Meldung |
-| `mapping` (Topic ↔ Payload) | `k` passt zur Art des Topics; `dev` im Topic = `dev` im Payload; `alarm_id` im Topic = `id` im Payload | `error`/`mapping` (`topic_kind`, `topic_dev`, `topic_alarm_id`) |
+| `mapping` (Topic ↔ Payload) | `k` passt zur Art des Topics; `dev` im Topic = `dev` im Payload; `alarm_id` im Topic = `id` im Payload; Ziel eines `cmd` im Topic ist eine gültige `device_id` (ergänzt bei der Umsetzung) | `error`/`mapping` (`topic_kind`, `topic_dev`, `topic_alarm_id`, `topic_target`) |
 | `mapping` (SD) | SD-Zeile mit Laptop-Typ: erkannt, wenn `record_adapter` scheitert und `k` im JSON ein Laptop-Typ ist | `error`/`mapping`, `error_code` = `laptop_kind_on_sd` |
 | `mapping` (Fachlogik) | P12 und die Prüfungen je Art (5.3) | `error`/`mapping` |
 | `db` | `CHECK`, FK, Unique beim Schreiben (6.2) | `error`/`db`, `error_code` = Constraint-Name, sonst SQLSTATE |
@@ -335,7 +335,7 @@ Nach `plan-simulator.md` (aktualisiert am 2026-10-06): `faults.py` für den MQTT
 
 | Test | prüft |
 |---|---|
-| `test_processing_parse.py` | jede Zeile aus 5.1: Ersatzzeile, `unknown`, `status`, `json` (auch abgeschnitten), `schema` (`v` = 1, fehlendes `k`, falscher Wert), `mapping` (Topic-Art, `dev`, `alarm_id`, Laptop-Typ auf SD); Beispiele aus `tests/fixtures/datenspec/` |
+| `test_processing_parse.py` | jede Zeile aus 5.1: Ersatzzeile, `unknown`, `status`, `json` (auch abgeschnitten), `schema` (`v` = 1, fehlendes `k`, falscher Wert), `mapping` (Topic-Art, `dev`, `alarm_id`, Ziel eines `cmd`, Laptop-Typ auf SD); Orakel sind die Szenarien von `picosim` mit ihren erwarteten Ergebnissen (statt kopierter Beispiele aus dem Schema-Repo) |
 | `test_processing_timebase.py` | `synced`/`estimated`, Anker, `uptime_ms` gerundet |
 | `test_processing_mapping.py` | je Art aus 5.3 die Zeilen und Ereignisse; Platzhalter-Reihenfolgen (Daten vor Start, Ende vor Start → P14, Start nach Platzhalter im selben Batch); `superseded`; P12 (`run_boot_mismatch`, `ds18b20_rom_mismatch`, Platzhalter-Boot ohne Prüfung); Fehler hinterlässt nichts im Overlay |
 | `test_processing_dedup.py` | Kopien im Batch, `duplicate`/`conflict` per Modellvergleich, erste Kopie mit `error` zählt nicht |
@@ -373,7 +373,7 @@ Fixtures: `raw_db` (vorhanden), dazu `processor` (Kern in-process gegen `raw_db`
 | O4 | `sd_imported_at` bei einem zweiten Import derselben Messreihe | überschreiben, jedes Mal ein `sd_import`-Ereignis. Verworfen: nur beim ersten Import setzen |
 | O5 | zweite `info`- bzw. `run`-Nachricht derselben Quelle mit anderer `seq` | `conflict` mit `duplicate_of` auf die füllende Nachricht; `superseded` bleibt der zweiten Quelle vorbehalten (ADR 0003 C1). Löst über P17 einen Alarm aus |
 | O6 | Migrationen | direkt in `003`/`005`, lokale DB neu anlegen. Verworfen: neue `007` |
-| O7 | Dokumentation | eigenes ADR 0008 (wie ADR 0006 + Plan), Hinweise „angepasst durch ADR 0008“ in 0002, 0003, 0005 |
+| O7 | Dokumentation | eigenes ADR (wie ADR 0006 + Plan), Hinweise „angepasst durch ADR …“ in 0002, 0003, 0005. Nummer: 0009, weil 0008 inzwischen das Backup-ADR belegt (im Haupt-Checkout, Stand 2026-10-07) |
 | O8 | unbekannte Schlüssel beim Vergleich | ignorieren, der Vertrag ist das Modell. Verworfen: zusätzlich das rohe JSON vergleichen |
 | O9 | Verzugs-Alarme während eines Neuaufbaus | Gauge `pipeline_processing_rebuild_active` (Durchlauf, der mit leerer `raw_processing` begann); die vier Verzugs-Regeln und P17 schweigen, solange er 1 ist; neue Regel „Neuaufbau ohne Fortschritt“ (8.3). Verworfen: hinnehmen; Stummschaltung per Grafana-API aus `rebuild-raw` (feste Dauer, Zugangsdaten); Marke in einer eigenen Tabelle (übersteht Neustarts, Tabelle und Anti-Join mehr) |
 
@@ -391,7 +391,7 @@ Jeder Schritt endet mit grünen Tests und `uv run tools/dev.py check`.
 |---|---|---|
 | 1 | `picosim` Schritt 3 nach `plan-simulator.md` (`faults.py`, Szenarien, Manifest mit erwarteten Ergebnissen) ✅ 2026-10-06 | Tests des Simulators |
 | 2 | Migrationen (11), lokale DB neu | Integrationstests Constraints, Indizes, Rechte; ✅ 2026-10-06 (`tests/integration/test_processing_schema.py`), lokale DB noch nicht neu angelegt |
-| 3 | Konstanten, `rows.py`, `parse.py`, `keys.py`, `timebase.py` | `test_processing_parse`, `test_processing_timebase` |
+| 3 | Konstanten, `rows.py`, `parse.py`, `keys.py`, `timebase.py` | `test_processing_parse`, `test_processing_timebase`; ✅ 2026-10-07 |
 | 4 | `state.py`, `mapping/` | `test_processing_mapping` |
 | 5 | `dedup.py` (Batch-Teil) und Kern ohne DB | `test_processing_dedup`, `test_processing_scenarios` |
 | 6 | `writes.py`, `batch.py` mit Halbieren und Anhalten, DB-Teil von `dedup.py` | `test_processing_batch`; Integration: DB-Fehler im Batch, Trigger-Fehler |
@@ -400,8 +400,8 @@ Jeder Schritt endet mit grünen Tests und `uv run tools/dev.py check`.
 | 9 | `metrics.py`, Logging, Alarm P17, Bedingung für den Neuaufbau an den Verzugs-Regeln und P17, Regel „Neuaufbau ohne Fortschritt“ (8.3), Dashboard (O2) | Metriken im Endpunkt, Regeln in Grafana geladen; Alarme schweigen bei `rebuild_active` = 1 und greifen, wenn der Gauge fehlt |
 | 10 | `migrate/rebuild.py`, `tools/dev.py rebuild-raw` | Integration: Neuaufbau |
 | 11 | Szenarien mit Störungen aus Schritt 1, `assert_db_matches_manifest` (Simulator-Plan Schritt 4) | Integration: alle Szenarien |
-| 12 | Doku: ADR 0008 (O7), Anpassungen ADR 0002/0003/0005, architecture.md, README (Dienst starten, Neuaufbau) | Review |
-| 13 | Messung: Rückstau (`soak_1h --pace instant`, ~105.000 Nachrichten), Neuaufbau, Dauer der Abfragen (Fenster, Durchlauf, `processing_backlog`); Startwerte der Verzugs-Schwellen prüfen (ADR 0005, offen) | Ergebnisse im Plan bzw. ADR 0008 |
+| 12 | Doku: ADR 0009 (O7), Anpassungen ADR 0002/0003/0005, architecture.md, README (Dienst starten, Neuaufbau) | Review |
+| 13 | Messung: Rückstau (`soak_1h --pace instant`, ~105.000 Nachrichten), Neuaufbau, Dauer der Abfragen (Fenster, Durchlauf, `processing_backlog`); Startwerte der Verzugs-Schwellen prüfen (ADR 0005, offen) | Ergebnisse im Plan bzw. ADR 0009 |
 
 ## 15. Annahmen, die vor dem Betrieb geprüft werden
 
