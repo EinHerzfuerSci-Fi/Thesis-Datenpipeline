@@ -10,7 +10,10 @@ from picosim.scenarios import SCENARIOS
 from picosim.world import run_scenario
 from pipeline.common.decode import decode_payload
 from pipeline.common.topics import classify
-from pipeline.processing.rows import RawRow
+from pipeline.processing.mapping import map_message
+from pipeline.processing.parse import parse
+from pipeline.processing.rows import Outcome, RawRow
+from pipeline.processing.state import Cache, Effects, Overlay
 
 # Fester Start wie in den Tests des Simulators: 2026-10-01 00:00:00 UTC.
 START = 1_790_812_800.0
@@ -64,3 +67,27 @@ def row(
         device_id=classify(topic).sender_device_id,
         decode_note=decode_note,
     )
+
+
+def process(
+    raws: list[RawRow], overlay: Overlay | None = None
+) -> tuple[list[Effects], Overlay]:
+    """Kern ohne DB und ohne Duplikaterkennung: parsen, abbilden, übernehmen."""
+    overlay = overlay or Overlay(Cache())
+    results = []
+    for raw in raws:
+        parsed = parse(raw)
+        if isinstance(parsed, Outcome):
+            results.append(Effects(parsed))
+            continue
+        effects = map_message(parsed, overlay)
+        if effects.outcome.result == "ok":
+            overlay.apply(effects)
+        results.append(effects)
+    return results, overlay
+
+
+def sd_row(payload: bytes | str, raw_id: int, ts: datetime = TS) -> RawRow:
+    """Dieselbe Nachricht als SD-Zeile (ohne Topic)."""
+    text = payload.decode() if isinstance(payload, bytes) else payload
+    return RawRow(raw_id, ts, "sd", text, import_id=1, line_no=raw_id)
