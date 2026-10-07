@@ -1,7 +1,7 @@
 # Plan: Verarbeitung (`processor`)
 
 Stand: 2026-10-06
-Status: alle Fragen entschieden (2026-10-06), siehe [Abschnitt 2](#2-entscheidungen-2026-10-06) und [Abschnitt 13](#13-offene-fragen); Schritte 1–4 umgesetzt
+Status: alle Fragen entschieden (2026-10-06), siehe [Abschnitt 2](#2-entscheidungen-2026-10-06) und [Abschnitt 13](#13-offene-fragen); Schritte 1–5 umgesetzt
 Basis: [ADR 0002](adr/0002-rohdaten-db-spalten.md) (Spalten, Schlüssel, Zeit), [ADR 0003](adr/0003-ingest-elt.md) (ELT, `raw_processing`, SD-Abschluss, Neuaufbau), [ADR 0004](adr/0004-logging.md) (A2, D2), [ADR 0005](adr/0005-metriken.md) (A4, B4, C2), [ADR 0006](adr/0006-mqtt-ingest.md) (I7, I8, M2), [`plan-mqtt-ingest.md`](plan-mqtt-ingest.md) (8.5), [`plan-simulator.md`](plan-simulator.md) (Schritt 3), `datenspec` v0.3.0
 
 ## 1. Ziel
@@ -67,7 +67,8 @@ Der Paketname steht schon in `compose.yaml` (`python -m pipeline.processing`).
 | `mapping/` | je Art eine Funktion `Parsed × Overlay → Effects \| Outcome` (`data.py`, `tele.py`, `events.py` für `alert`/`err`/`log`/`ack`, `info.py`, `run.py`, `status.py`, `laptop.py`); `Effects` sind Zeilen für die Datentabellen, Änderungen an Metadaten, `run_events` und das `Outcome` |
 | `timebase.py` | `ts_device`, `ts_device_reported`, `ts_quality`, `uptime_ms` aus `ts`, `up` und Anker |
 | `dedup.py` | Kopien innerhalb des Batches; Abfrage der ersten Kopien (P7), Laden und Parsen ihrer Payloads, Vergleich |
-| `batch.py` | ein Batch: parsen → Cache füllen → erste Kopien suchen → der Reihe nach abbilden → schreiben; Halbieren bei DB-Fehler (6.2) |
+| `core.py` | Kern eines Batches ohne DB: parsen → Kopien erkennen → der Reihe nach abbilden; liefert Stand-Zeilen und `Overlay` (ergänzt in Schritt 5) |
+| `batch.py` | ein Batch mit DB: Cache füllen → `core` → schreiben; Halbieren bei DB-Fehler (6.2) |
 | `writes.py` | Schreiben eines Batches in einer Transaktion (Reihenfolge 5.4): Metadaten, `run_events`, Datentabellen per `COPY`, `raw_processing` per `COPY` |
 | `fetch.py` | Abholabfragen (Fenster, Durchlauf), Aggregat für die Gauges |
 | `imports.py` | SD-Abschluss (7) |
@@ -393,7 +394,7 @@ Jeder Schritt endet mit grünen Tests und `uv run tools/dev.py check`.
 | 2 | Migrationen (11), lokale DB neu | Integrationstests Constraints, Indizes, Rechte; ✅ 2026-10-06 (`tests/integration/test_processing_schema.py`), lokale DB noch nicht neu angelegt |
 | 3 | Konstanten, `rows.py`, `parse.py`, `keys.py`, `timebase.py` | `test_processing_parse`, `test_processing_timebase`; ✅ 2026-10-07 |
 | 4 | `state.py`, `mapping/` | `test_processing_mapping`; ✅ 2026-10-07 (`mapping/` gebündelt in `records.py`, `meta.py`, `laptop.py`, `common.py`) |
-| 5 | `dedup.py` (Batch-Teil) und Kern ohne DB | `test_processing_dedup`, `test_processing_scenarios` |
+| 5 | `dedup.py` (Batch-Teil) und Kern ohne DB | `test_processing_dedup`, `test_processing_scenarios`; ✅ 2026-10-07 (Kern als eigenes Modul `core.py`, `batch.py` legt in Schritt 6 DB und Halbieren darum) |
 | 6 | `writes.py`, `batch.py` mit Halbieren und Anhalten, DB-Teil von `dedup.py` | `test_processing_batch`; Integration: DB-Fehler im Batch, Trigger-Fehler |
 | 7 | `fetch.py`, `lock.py`, `service.py`, `__main__.py` | Integration: Szenarien Ende zu Ende (ohne Störungen), DB-Ausfall, spät committete Zeile, Sperre, Stopp |
 | 8 | `imports.py` | Integration: SD-Abschluss |
