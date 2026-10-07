@@ -238,10 +238,6 @@ FROM raw_processing p
 WHERE p.duplicate_of IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM raw_messages m WHERE m.id = p.duplicate_of)
 UNION ALL
-SELECT 'duplicate_of_self', p.raw_id, p.ts_received, p.duplicate_of
-FROM raw_processing p
-WHERE p.duplicate_of = p.raw_id
-UNION ALL
 SELECT 'duplicate_of_other_source', p.raw_id, p.ts_received, p.duplicate_of
 FROM raw_processing p
 JOIN raw_messages orig ON orig.id = p.duplicate_of

@@ -1,7 +1,7 @@
 # Plan: Verarbeitung (`processor`)
 
 Stand: 2026-10-06
-Status: alle Fragen entschieden (2026-10-06), siehe [Abschnitt 2](#2-entscheidungen-2026-10-06) und [Abschnitt 13](#13-offene-fragen); Schritt 1 umgesetzt
+Status: alle Fragen entschieden (2026-10-06), siehe [Abschnitt 2](#2-entscheidungen-2026-10-06) und [Abschnitt 13](#13-offene-fragen); Schritte 1–2 umgesetzt
 Basis: [ADR 0002](adr/0002-rohdaten-db-spalten.md) (Spalten, Schlüssel, Zeit), [ADR 0003](adr/0003-ingest-elt.md) (ELT, `raw_processing`, SD-Abschluss, Neuaufbau), [ADR 0004](adr/0004-logging.md) (A2, D2), [ADR 0005](adr/0005-metriken.md) (A4, B4, C2), [ADR 0006](adr/0006-mqtt-ingest.md) (I7, I8, M2), [`plan-mqtt-ingest.md`](plan-mqtt-ingest.md) (8.5), [`plan-simulator.md`](plan-simulator.md) (Schritt 3), `datenspec` v0.3.0
 
 ## 1. Ziel
@@ -390,7 +390,7 @@ Jeder Schritt endet mit grünen Tests und `uv run tools/dev.py check`.
 | Schritt | Inhalt | Prüfung |
 |---|---|---|
 | 1 | `picosim` Schritt 3 nach `plan-simulator.md` (`faults.py`, Szenarien, Manifest mit erwarteten Ergebnissen) ✅ 2026-10-06 | Tests des Simulators |
-| 2 | Migrationen (11), lokale DB neu | Integrationstests Constraints, Indizes, Rechte |
+| 2 | Migrationen (11), lokale DB neu | Integrationstests Constraints, Indizes, Rechte; ✅ 2026-10-06 (`tests/integration/test_processing_schema.py`), lokale DB noch nicht neu angelegt |
 | 3 | Konstanten, `rows.py`, `parse.py`, `keys.py`, `timebase.py` | `test_processing_parse`, `test_processing_timebase` |
 | 4 | `state.py`, `mapping/` | `test_processing_mapping` |
 | 5 | `dedup.py` (Batch-Teil) und Kern ohne DB | `test_processing_dedup`, `test_processing_scenarios` |

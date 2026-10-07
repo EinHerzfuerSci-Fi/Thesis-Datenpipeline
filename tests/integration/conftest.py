@@ -69,11 +69,21 @@ def raw_db_session() -> Iterator[RawDb]:
         yield db
 
 
+# Originale und alle Tabellen, die der processor schreibt, dazu clock_corrections (FK auf
+# boots).
+TRUNCATE_ALL = (
+    "TRUNCATE raw_messages, imports, ingest_events, raw_processing, measurements, "
+    "tcs_captures, telemetry, alerts, errors, logs, command_acks, commands, "
+    "device_status, annotations, run_events, run_tags, runs, sessions, boots, devices, "
+    "clock_corrections"
+)
+
+
 @pytest.fixture
 def raw_db(raw_db_session: RawDb) -> RawDb:
-    """Rohdaten-DB, vor jedem Test geleert (Tabellen der Ingest-Dienste)."""
+    """Rohdaten-DB, vor jedem Test geleert (Originale und Tabellen des processor)."""
     with raw_db_session.connect() as conn:
-        conn.execute("TRUNCATE raw_messages, imports, ingest_events")
+        conn.execute(TRUNCATE_ALL)
     return raw_db_session
 
 
