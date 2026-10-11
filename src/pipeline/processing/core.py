@@ -34,9 +34,12 @@ def process_batch(
     copies: FirstCopies,
     *,
     window: timedelta = WINDOW,
+    parsed: Sequence[Parsed | Outcome] | None = None,
 ) -> BatchResult:
+    """``parsed``: schon gelesene Nachrichten (``parse`` je Zeile), sonst liest der Kern."""
     overlay = Overlay(cache)
-    parsed = [parse(raw) for raw in raws]
+    if parsed is None:
+        parsed = [parse(raw) for raw in raws]
     readable = [p for p in parsed if isinstance(p, Parsed)]
     registry = Registry(known=copies.find(wanted(readable, cache, window)))
     outcomes: list[tuple[RawRow, Outcome]] = []
