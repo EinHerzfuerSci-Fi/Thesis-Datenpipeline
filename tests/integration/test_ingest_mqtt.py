@@ -5,17 +5,8 @@ nach dem Commit, kein Verlust bei DB- oder Broker-Neustart, geordnetes Beenden m
 ``disconnected`` vor ``stop``, zweite Instanz beendet sich.
 """
 
-import json
-import os
-import signal
-import subprocess
-import sys
 import time
-import urllib.request
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
+from collections.abc import Iterator
 
 import paho.mqtt.client as mqtt
 import pytest
@@ -23,119 +14,14 @@ from containers import (
     MQTT_PASSWORDS,
     Broker,
     RawDb,
-    free_port,
     start_broker,
     wait_for_port,
 )
+from services import connected_count, publish, wait_connected, wait_until
 
 pytestmark = pytest.mark.integration
 
 DEV = "e6614103e7a1b2c3"
-
-
-def wait_until(check: Callable[[], bool], timeout_s: float = 20, what: str = "") -> None:
-    deadline = time.monotonic() + timeout_s
-    while not check():
-        if time.monotonic() > deadline:
-            pytest.fail(f"Zeitüberschreitung: {what}")
-        time.sleep(0.1)
-
-
-@dataclass
-class Ingestor:
-    proc: subprocess.Popen[bytes]
-    metrics_port: int
-    log_path: Path
-
-    def stop(self, timeout_s: float = 12) -> int:
-        self.proc.send_signal(signal.SIGTERM)
-        return self.proc.wait(timeout_s)
-
-    def kill(self) -> None:
-        self.proc.kill()
-        self.proc.wait()
-
-    def logs(self) -> list[dict[str, Any]]:
-        lines = self.log_path.read_text(encoding="utf-8").splitlines()
-        return [json.loads(line) for line in lines if line.startswith("{")]
-
-    def metric(self, name: str) -> float:
-        url = f"http://127.0.0.1:{self.metrics_port}/metrics"
-        with urllib.request.urlopen(url, timeout=2) as response:
-            text = response.read().decode()
-        for line in text.splitlines():
-            if line.startswith((name + " ", name + "{")):
-                return float(line.rsplit(" ", 1)[1])
-        return 0.0
-
-
-@pytest.fixture
-def start_ingestor(
-    raw_db: RawDb, tmp_path: Path
-) -> Iterator[Callable[[Broker], Ingestor]]:
-    started: list[Ingestor] = []
-
-    def start(broker: Broker, mqtt_env: dict[str, str] | None = None) -> Ingestor:
-        """Ingestor starten; ohne ``mqtt_env`` mit ``MQTT_AUTH=off`` (Broker der Tests)."""
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith(("RAW_DB_", "MQTT_", "RESULTS_DB_"))
-        }
-        port = free_port()
-        env |= raw_db.env("ingestor") | {
-            "MQTT_HOST": broker.host,
-            "MQTT_PORT": str(broker.port),
-            "METRICS_PORT": str(port),
-        }
-        env |= mqtt_env if mqtt_env is not None else {"MQTT_AUTH": "off"}
-        log_path = tmp_path / f"ingestor-{len(started)}.jsonl"
-        with log_path.open("wb") as out:
-            # cwd: kein .env des Repos einlesen.
-            proc = subprocess.Popen(
-                [sys.executable, "-m", "pipeline.ingest_mqtt"],
-                env=env,
-                cwd=tmp_path,
-                stdout=out,
-                stderr=subprocess.STDOUT,
-            )
-        ingestor = Ingestor(proc, port, log_path)
-        started.append(ingestor)
-        return ingestor
-
-    yield start
-    for ingestor in started:
-        if ingestor.proc.poll() is None:
-            ingestor.kill()
-
-
-def connected_count(raw_db: RawDb) -> int:
-    return raw_db.scalar("SELECT count(*) FROM ingest_events WHERE event = 'connected'")
-
-
-def wait_connected(raw_db: RawDb, count: int = 1) -> None:
-    wait_until(lambda: connected_count(raw_db) >= count, what="Ingestor verbunden")
-    # Das Abo geht in on_connect raus; kurz Zeit geben, bevor publiziert wird.
-    time.sleep(0.5)
-
-
-def publish(
-    broker: Broker,
-    messages: list[tuple[str, bytes]],
-    *,
-    retain: bool = False,
-) -> None:
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="test-publisher")
-    client.max_inflight_messages_set(1000)
-    client.connect(broker.host, broker.port)
-    client.loop_start()
-    try:
-        infos = [client.publish(t, p, qos=1, retain=retain) for t, p in messages]
-        for info in infos:
-            info.wait_for_publish(10)
-    finally:
-        client.disconnect()
-        client.loop_stop()
 
 
 def payloads(raw_db: RawDb) -> list[str]:
