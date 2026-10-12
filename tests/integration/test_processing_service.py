@@ -246,3 +246,27 @@ def test_ende_zu_ende(raw_db, broker: Broker, start_ingestor, start_processor, n
             expected = "finished" if run.end_reason else "aborted"
             assert runs[dev, run.run] == expected
     assert processor.stop() == 0
+
+
+def test_metriken_im_endpunkt(raw_db, start_processor):
+    """Subprozess: Zähler je Ergebnis, Batch-Metriken, Verzug 0, Neuaufbau erkannt und
+    beendet (raw_processing war beim Start leer), nicht angehalten."""
+    land(raw_db, data(12))
+    processor: Service = start_processor()
+    wait_until(lambda: processed(raw_db) == 12, what="verarbeitet")
+    wait_until(
+        lambda: (
+            processor.metric("pipeline_processing_rebuild_active") == 0
+            and any(e.get("msg") == "Neuaufbau verarbeitet" for e in processor.logs())
+        ),
+        what="Neuaufbau beendet",
+    )
+    assert processor.metric("pipeline_processing_messages_total") == 12
+    assert processor.metric("pipeline_processing_batch_messages_count") >= 1
+    assert processor.metric("pipeline_processing_batch_duration_seconds_count") >= 1
+    assert processor.metric("pipeline_processing_lag_seconds_count") == 12
+    assert processor.metric("pipeline_processing_backlog_messages") == 0
+    assert processor.metric("pipeline_processing_halted") == 0
+    messages = [e.get("msg") for e in processor.logs()]
+    assert "Neuaufbau erkannt: raw_processing ist leer" in messages
+    assert processor.stop() == 0

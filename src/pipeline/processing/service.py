@@ -22,7 +22,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 
@@ -38,8 +38,17 @@ from pipeline.common.config.pipeline import (
     PROCESSING_WINDOW_S,
 )
 from pipeline.common.log import Outage, exception_type_name
+from pipeline.processing import metrics
 from pipeline.processing.batch import DbStore, Halted, run_batch
-from pipeline.processing.fetch import SWEEP_START, Cursor, fetch_after, fetch_window
+from pipeline.processing.fetch import (
+    SWEEP_START,
+    Cursor,
+    backlog_all,
+    backlog_window,
+    fetch_after,
+    fetch_window,
+    nothing_processed,
+)
 from pipeline.processing.imports import ImportCloser
 from pipeline.processing.lock import try_lock
 from pipeline.processing.state import Cache
@@ -87,6 +96,8 @@ class ProcessorService:
         self.cache = Cache()
         self.halted = False
         self.imports = ImportCloser()
+        self.backlog = metrics.Backlog()
+        self.rebuild_active = False
         self._conn: psycopg.Connection | None = None
         self._cursor: Cursor | None = None
         """Gesetzt, solange ein Durchlauf läuft."""
@@ -100,6 +111,8 @@ class ProcessorService:
 
     def run(self) -> int:
         """Bis zum Stopp-Signal verarbeiten; liefert den Exit-Code."""
+        metrics.HALTED.set(0)
+        metrics.REBUILD_ACTIVE.set(0)
         self._running.set()
         watchdog = threading.Thread(
             target=self._watch_stop, name="stop-watchdog", daemon=True
@@ -143,20 +156,27 @@ class ProcessorService:
             self._cursor is None
             and self._clock() - self._last_sweep >= self._sweep_interval_s
         ):
-            self._start_sweep("periodisch")
+            self._start_sweep(conn, "periodisch")
         if self._cursor is not None:
             raws = fetch_after(conn, self._cursor, self._max_batch)
         else:
             raws = fetch_window(conn, self._window, self._max_batch)
         if raws:
-            run_batch(DbStore(conn, self._version), raws, self.cache)
+            started = self._clock()
+            outcomes = run_batch(DbStore(conn, self._version), raws, self.cache)
+            metrics.BATCH_DURATION.observe(self._clock() - started)
+            metrics.BATCH_MESSAGES.observe(len(raws))
+            metrics.count(outcomes, datetime.now(UTC))
         if self._cursor is not None:
+            self.backlog.processed(raws)
             self._sweep_count += len(raws)
             if raws:
                 self._cursor = Cursor.after(raws[-1])
             if len(raws) < self._max_batch:
                 self._end_sweep()
         full = len(raws) == self._max_batch
+        if self._cursor is None:
+            self.backlog.set(backlog_window(conn, self._window))
         if not full:
             # Rückstau abgebaut: fertige SD-Importe abschließen (P10).
             self.imports.run(conn)
@@ -164,7 +184,8 @@ class ProcessorService:
 
     # Durchlauf
 
-    def _start_sweep(self, reason: str) -> None:
+    def _start_sweep(self, conn: psycopg.Connection, reason: str) -> None:
+        self.backlog.set(backlog_all(conn))
         self._cursor = SWEEP_START
         self._sweep_started = self._clock()
         self._sweep_count = 0
@@ -173,6 +194,10 @@ class ProcessorService:
     def _end_sweep(self) -> None:
         self._cursor = None
         self._last_sweep = self._clock()
+        if self.rebuild_active:
+            self.rebuild_active = False
+            metrics.REBUILD_ACTIVE.set(0)
+            log.info("Neuaufbau verarbeitet")
         log.info(
             "Durchlauf beendet",
             extra={
@@ -215,7 +240,12 @@ class ProcessorService:
             self._conn = conn
             # Neue Verbindung: Inzwischen kann ein Neuaufbau gelaufen sein (Befund 3.1).
             self.cache.clear()
-            self._start_sweep("Verbindung")
+            if nothing_processed(conn):
+                # Nach einem Neuaufbau: Verzugs-Alarme schweigen bis zum Ende (O9).
+                self.rebuild_active = True
+                metrics.REBUILD_ACTIVE.set(1)
+                log.info("Neuaufbau erkannt: raw_processing ist leer")
+            self._start_sweep(conn, "Verbindung")
             return True
         return False
 
@@ -253,6 +283,7 @@ class ProcessorService:
         """Bug statt Giftnachricht (ADR 0003, B5): anhalten, Sperre behalten, auf SIGTERM
         warten."""
         self.halted = True
+        metrics.HALTED.set(1)
         log.critical(
             "Verarbeitung angehalten: Stand-Zeile nicht schreibbar",
             exc_info=exc.cause,

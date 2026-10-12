@@ -58,3 +58,36 @@ def fetch_window(conn: psycopg.Connection, window: timedelta, limit: int) -> lis
 def fetch_after(conn: psycopg.Connection, cursor: Cursor, limit: int) -> list[RawRow]:
     rows = conn.execute(_AFTER, (cursor.ts_received, cursor.id, limit)).fetchall()
     return [RawRow(*row) for row in rows]
+
+
+# Für die Verzugs-Gauges (8.1, P4): Aggregat je Quelle über das Fenster bzw. alles.
+
+_NOT_PROCESSED: LiteralString = (
+    " AND NOT EXISTS (SELECT 1 FROM raw_processing p"
+    " WHERE p.raw_id = m.id AND p.ts_received = m.ts_received)"
+    " GROUP BY m.source"
+)
+_BACKLOG_WINDOW: LiteralString = (
+    "SELECT m.source, count(*), min(m.ts_received) FROM raw_messages m"  # noqa: S608
+    " WHERE m.ts_received >= now() - %s::interval" + _NOT_PROCESSED
+)
+_BACKLOG_ALL: LiteralString = (
+    "SELECT m.source, count(*), min(m.ts_received) FROM raw_messages m"  # noqa: S608
+    " WHERE true" + _NOT_PROCESSED
+)
+
+
+def backlog_window(
+    conn: psycopg.Connection, window: timedelta
+) -> list[tuple[str, int, datetime]]:
+    return conn.execute(_BACKLOG_WINDOW, (window,)).fetchall()
+
+
+def backlog_all(conn: psycopg.Connection) -> list[tuple[str, int, datetime]]:
+    return conn.execute(_BACKLOG_ALL).fetchall()
+
+
+def nothing_processed(conn: psycopg.Connection) -> bool:
+    """``raw_processing`` ist leer: nach einem Neuaufbau (oder bei frischer DB)."""
+    row = conn.execute("SELECT NOT EXISTS (SELECT 1 FROM raw_processing)").fetchone()
+    return bool(row and row[0])

@@ -22,6 +22,7 @@ from typing import Literal
 import psycopg
 
 from pipeline.common.log import exception_type_name
+from pipeline.processing import metrics
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +96,7 @@ class ImportCloser:
                     )
                 continue
             self.failed.discard(import_id)
+            metrics.SD_IMPORTS_COMPLETED.labels(status=result.status).inc()
             log.info(
                 "SD-Import abgeschlossen",
                 extra={
