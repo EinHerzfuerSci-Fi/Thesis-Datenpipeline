@@ -7,6 +7,10 @@ Bildet das von außen sichtbare Verhalten nach (``architecture.md`` §3, §4.3, 
 - Höchstens eine laufende Messreihe; der Pico überwacht ihre Dauer selbst.
 - Ein Neustart beendet eine laufende Messreihe ohne Ende-Datensatz.
 - Jeder empfangene Befehl wird mit ``ack`` beantwortet.
+
+Störungen (``plan-simulator.md`` §6): Regeln in :attr:`SimPico.faults` verändern erzeugte
+Datensätze vor dem Senden; Verbindungsabbruch mit Puffer, ``run`` über einen Neustart,
+falsche ROM, zweites Ack und zweite ``info`` sind Methoden des Picos.
 """
 
 import hashlib
@@ -17,9 +21,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from picosim import topics
-from picosim.bus import Bus, PicoLink
+from picosim import faults, topics
+from picosim.bus import Bus, PicoLink, Sent
 from picosim.clock import PicoClock
+from picosim.faults import OK, Expect, FaultPlan, Outgoing
 from picosim.flash import Flash
 from picosim.manifest import BootTruth, Manifest, RunTruth
 from picosim.scheduler import Scheduler
@@ -106,7 +111,10 @@ class SimPico:
         self.bus = bus
         self.flash = flash or Flash()
         self.rng = random.Random(f"picosim:{seed}:{index}")
+        self.manifest = manifest
         self.truth = manifest.device(self.dev, self.name)
+        # Eigener Zufall für Störungen, damit sie die Messwerte nicht verschieben.
+        self.faults = FaultPlan(random.Random(f"picosim:{seed}:{index}:faults"))
         rom = "28" + hashlib.sha256(f"rom:{self.dev}".encode()).hexdigest()[:14]
         self.environment = Environment(phase=self.rng.uniform(0, 6.28))
         self.sensors = Sensors(config.sensors, self.environment, self.rng, rom)
@@ -125,10 +133,23 @@ class SimPico:
         self._alarm_raised: dict[str, bool] = {}
         self._generation = 0
         """Zählt Boots; geplante Aufgaben eines alten Boots verfallen."""
+        self._offline = False
+        """Verbindung zum Broker weg, Pico läuft weiter und puffert."""
+        self._buffer: list[Outgoing] = []
+        self._stale_run_after_reboot = 0
+        self._stale_run: tuple[int, int] | None = None
+        """``(run, Anzahl)``: so viele Datensätze tragen nach dem Neustart noch ``run``."""
+        self._wrong_rom = 0
+        self._double_ack = False
 
     @property
     def run_id(self) -> int | None:
         return self.run.run_id if self.run else None
+
+    @property
+    def online(self) -> bool:
+        """Eingeschaltet und mit dem Broker verbunden (empfängt Befehle)."""
+        return self.powered and not self._offline
 
     # Ein- und Ausschalten
 
@@ -142,6 +163,9 @@ class SimPico:
         self.truth.boots.append(BootTruth(self.boot, reset_cause, self.clock))
         self._seq = {}
         self._alarm_raised = {}
+        if self._stale_run_after_reboot and self.truth.runs:
+            self._stale_run = (self.truth.runs[-1].run, self._stale_run_after_reboot)
+            self._stale_run_after_reboot = 0
         self._link = self.bus.pico_link(self.dev, self.on_command)
         self._link.connect()
         self._emit("info", self._info_body(reset_cause), run=None)
@@ -164,6 +188,11 @@ class SimPico:
         self.truth.boots[-1].power_off_at = self.scheduler.now
         self.powered = False
         self._generation += 1
+        # Der Puffer liegt im RAM: Was nicht gesendet war, ist verloren.
+        for out in self._buffer:
+            self._lost(out, "buffer_lost")
+        self._buffer = []
+        self._offline = False
         if self._link is not None:
             self._link.power_off()
             self._link = None
@@ -229,7 +258,14 @@ class SimPico:
         truth = self.run.truth
         seq = truth.n_data
         m = self.sensors.measure(self.scheduler.now)
-        self._emit("data", {"m": m}, run=run_id, seq=seq)
+        expect = OK
+        if self._wrong_rom and m["ds18b20"] is not None:
+            self._wrong_rom -= 1
+            (value,) = m["ds18b20"].values()
+            m["ds18b20"] = {self._other_rom(): value}
+            self._fault("wrong_rom", f"run={run_id} seq={seq}")
+            expect = faults.DS18B20_ROM_MISMATCH
+        self._emit("data", {"m": m}, run=run_id, seq=seq, expect=expect)
         truth.n_data += 1
         self._check_alarms(m, seq)
         interval = self.clock.sim_delay(self.config.sample_interval_ms / 1000)
@@ -271,7 +307,12 @@ class SimPico:
             self._ack(cmd_id, "error", f"unknown action {act!r}", self.run_id)
 
     def _ack(self, cmd_id: str, res: str, msg: str | None, run: int | None) -> None:
-        self._emit("ack", {"cmd_id": cmd_id, "res": res, "msg": msg}, run=run)
+        body = {"cmd_id": cmd_id, "res": res, "msg": msg}
+        self._emit("ack", body, run=run)
+        if self._double_ack:
+            self._double_ack = False
+            self._fault("double_ack", f"cmd_id={cmd_id}")
+            self._emit("ack", body, run=run, expect=faults.SECOND_ACK)
 
     # Störungen, die ein Szenario auslösen kann
 
@@ -296,6 +337,59 @@ class SimPico:
                 self._log("info", sensor, "sensor responds again")
 
         self.scheduler.after(duration_s, recover)
+
+    def outage(self, duration_s: float, *, reverse: bool = False) -> None:
+        """Verbindung zum Broker ``duration_s`` lang weg (WLAN): Der Broker meldet
+        ``offline`` per Last Will, der Pico puffert (``buf.fill``, höchstens ``buf_cap``)
+        und sendet danach nach, in Reihenfolge oder mit ``reverse`` rückwärts."""
+        if not self.online or self._link is None:
+            return
+        self._offline = True
+        self._link.drop_connection()
+        order = "rückwärts" if reverse else "in Reihenfolge"
+        self._fault("outage", f"{duration_s:g} s, Nachsenden {order}")
+        gen = self._generation
+        self.scheduler.after(duration_s, lambda: self._reconnect(gen, reverse=reverse))
+
+    def _reconnect(self, gen: int, *, reverse: bool) -> None:
+        if gen != self._generation or self._link is None:
+            return
+        self._link.restore_connection()
+        self._offline = False
+        pending, self._buffer = self._buffer, []
+        for out in reversed(pending) if reverse else pending:
+            self._send(out)
+
+    def stale_run_after_reboot(self, count: int = 3) -> None:
+        """Firmware-Fehler: Nach dem nächsten Neustart tragen die ersten ``count``
+        Datensätze ohne Messreihe (``tele``, ``log``, ``err``) noch die ``run`` der
+        letzten Messreihe aus dem alten Boot."""
+        self._stale_run_after_reboot = count
+
+    def wrong_rom(self, samples: int = 3) -> None:
+        """Firmware-Fehler: Die nächsten ``samples`` Messzyklen melden den DS18B20 unter
+        einer anderen ROM-ID als ``info``."""
+        self._wrong_rom = samples
+
+    def double_ack_next(self) -> None:
+        """Firmware-Fehler: Der nächste Befehl wird zweimal bestätigt, mit neuer ``seq``."""
+        self._double_ack = True
+
+    def repeat_info(self) -> None:
+        """Firmware-Fehler: ``info`` desselben Boots noch einmal, mit neuer ``seq``."""
+        if not self.powered:
+            return
+        self._fault("repeat_info", f"boot={self.boot}")
+        reset_cause = self.truth.boots[-1].reset_cause
+        self._emit("info", self._info_body(reset_cause), run=None, expect=faults.CONFLICT)
+
+    def inject(self, topic: str, payload: bytes, *, retain: bool, expect: Expect) -> None:
+        """Nachricht, die die Firmware so nie erzeugt (z. B. unbekanntes Topic, falscher
+        ``status``); erscheint nur in ``sent``, nicht in ``generated``."""
+        if self._link is None:
+            return
+        self._fault("inject", topic)
+        self._send(Outgoing(topic, payload, retain, expect, original=False))
 
     # Periodische Aufgaben
 
@@ -333,7 +427,7 @@ class SimPico:
             },
             # SD-Karte wird noch nicht simuliert; info.sd ist entsprechend null.
             "sd": {"state": "DISCONNECTED"},
-            "buf": {"fill": 0, "cap": self.config.buf_cap},
+            "buf": {"fill": len(self._buffer), "cap": self.config.buf_cap},
             "ntp": {"last_up": last.up, "last_corr": last.corr} if last else None,
         }
         self._emit("tele", body, run=self.run_id)
@@ -385,12 +479,18 @@ class SimPico:
         run: int | None,
         seq: int | None = None,
         alarm_id: str | None = None,
+        expect: Expect = OK,
     ) -> None:
         if self._link is None:
             return
         if seq is None:
             seq = self._seq.get(k, 0)
             self._seq[k] = seq + 1
+        if run is None and self._stale_run is not None and k in {"tele", "log", "err"}:
+            run, left = self._stale_run
+            self._stale_run = (run, left - 1) if left > 1 else None
+            self._fault("stale_run", f"k={k} seq={seq} run={run} boot={self.boot}")
+            expect = faults.RUN_BOOT_MISMATCH
         up = self.clock.up(self.scheduler.now)
         record = {
             "v": SCHEMA_VERSION,
@@ -404,9 +504,48 @@ class SimPico:
             "ts": self.clock.ts(up),
             **body,
         }
-        payload = json.dumps(record, separators=(",", ":")).encode()
+        payload = faults.encode(record)
         topic = topics.topic(k, self.dev, alarm_id)
-        self._link.publish(topic, payload, retain=k in topics.RETAINED)
+        retain = k in topics.RETAINED
+        now = self.scheduler.now
+        self.bus.generated.append(
+            Sent(now, self.dev, topic, payload, retain, expect=expect)
+        )
+        outgoing, applied = self.faults.apply(
+            record, Outgoing(topic, payload, retain, expect)
+        )
+        for a in applied:
+            self._fault(a.name, f"k={k} seq={seq} run={run}")
+        if not any(out.original for out in outgoing):
+            self.manifest.lost.append(
+                Sent(now, self.dev, topic, payload, retain, expect=expect)
+            )
+        for out in outgoing:
+            self._send(out)
+
+    def _send(self, out: Outgoing) -> None:
+        if self._link is None:
+            return
+        if self._offline:
+            if len(self._buffer) >= self.config.buf_cap:
+                self._lost(out, "buffer_overflow")
+            else:
+                self._buffer.append(out)
+            return
+        self._link.publish(out.topic, out.payload, retain=out.retain, expect=out.expect)
+
+    def _lost(self, out: Outgoing, reason: str) -> None:
+        now = self.scheduler.now
+        self.manifest.lost.append(
+            Sent(now, self.dev, out.topic, out.payload, out.retain, expect=out.expect)
+        )
+        self._fault(reason, out.topic)
+
+    def _fault(self, fault: str, detail: str) -> None:
+        self.manifest.fault(self.scheduler.now, self.dev, fault, detail)
+
+    def _other_rom(self) -> str:
+        return "28" + hashlib.sha256(f"other-rom:{self.dev}".encode()).hexdigest()[:14]
 
     def _info_body(self, reset_cause: str) -> dict[str, Any]:
         cfg = self.config.sensors

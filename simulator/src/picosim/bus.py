@@ -3,7 +3,11 @@
 Jeder simulierte Pico und der simulierte Laptop haben eine eigene Verbindung
 (:class:`PicoLink` bzw. :class:`LaptopLink`); bei MQTT also je einen eigenen Client mit
 eigener Client-ID und, beim Pico, eigenem Last Will. Alles Gesendete landet zusätzlich in
-:attr:`Bus.sent`, als Grundlage für Manifest und Dump.
+:attr:`Bus.sent`, als Grundlage für Manifest und Dump; was Picos und Laptop vor den
+Störungen erzeugt haben, in :attr:`Bus.generated`.
+
+Ein Pico kann seine Verbindung verlieren, ohne auszugehen (``drop_connection``): Der Broker
+veröffentlicht dann den Last Will; ``restore_connection`` verbindet neu.
 """
 
 import functools
@@ -18,6 +22,7 @@ from typing import Protocol
 import paho.mqtt.client as mqtt
 
 from picosim import topics
+from picosim.faults import OK, Expect
 from picosim.scheduler import Scheduler
 
 log = logging.getLogger(__name__)
@@ -42,6 +47,8 @@ class Sent:
     retain: bool
     will: bool = False
     """Last Will, vom Broker im Namen des Picos veröffentlicht."""
+    expect: Expect = OK
+    """Erwartetes Ergebnis in ``raw_processing``."""
 
 
 @dataclass
@@ -58,17 +65,24 @@ class PicoLink(Protocol):
     stats: LinkStats
 
     def connect(self) -> None: ...
-    def publish(self, topic: str, payload: bytes, *, retain: bool) -> None: ...
+    def publish(
+        self, topic: str, payload: bytes, *, retain: bool, expect: Expect = OK
+    ) -> None: ...
     def power_off(self) -> None: ...
+    def drop_connection(self) -> None: ...
+    def restore_connection(self) -> None: ...
 
 
 class LaptopLink(Protocol):
-    def publish(self, topic: str, payload: bytes) -> None: ...
+    def publish(self, topic: str, payload: bytes, *, expect: Expect = OK) -> None: ...
 
 
 class Bus(Protocol):
     scheduler: Scheduler
     sent: list[Sent]
+    generated: list[Sent]
+    """Nachrichten, wie Picos und Laptop sie erzeugt haben, vor den Störungen; in der
+    Reihenfolge der Erzeugung."""
     delivers_async: bool
     """``True``, wenn Befehle über einen Broker laufen und der Scheduler auf ihre
     Zustellung warten muss (:meth:`Scheduler.expect`)."""
@@ -87,6 +101,7 @@ class MemoryBus:
 
     scheduler: Scheduler
     sent: list[Sent] = field(default_factory=list)
+    generated: list[Sent] = field(default_factory=list)
     retained: dict[str, bytes] = field(default_factory=dict)
     delivers_async: bool = False
     _subscribers: dict[str, CommandHandler] = field(default_factory=dict)
@@ -101,9 +116,18 @@ class MemoryBus:
         pass
 
     def record(
-        self, sender: str, topic: str, payload: bytes, *, retain: bool, will: bool = False
+        self,
+        sender: str,
+        topic: str,
+        payload: bytes,
+        *,
+        retain: bool,
+        will: bool = False,
+        expect: Expect = OK,
     ) -> None:
-        self.sent.append(Sent(self.scheduler.now, sender, topic, payload, retain, will))
+        self.sent.append(
+            Sent(self.scheduler.now, sender, topic, payload, retain, will, expect)
+        )
         if retain:
             self.retained[topic] = payload
         self._route(topic, payload)
@@ -139,11 +163,22 @@ class _MemoryPicoLink:
             self.dev, topics.topic("status", self.dev), topics.STATUS_ONLINE, retain=True
         )
 
-    def publish(self, topic: str, payload: bytes, *, retain: bool) -> None:
-        self.bus.record(self.dev, topic, payload, retain=retain)
+    def publish(
+        self, topic: str, payload: bytes, *, retain: bool, expect: Expect = OK
+    ) -> None:
+        self.bus.record(self.dev, topic, payload, retain=retain, expect=expect)
         self.stats.pub_ok += 1
 
+    def drop_connection(self) -> None:
+        self.power_off()
+
+    def restore_connection(self) -> None:
+        self.stats.reconnects += 1
+        self.connect()
+
     def power_off(self) -> None:
+        if self.stats.state == "DISCONNECTED":
+            return
         self.stats.state = "DISCONNECTED"
         self.bus._subscribers.pop(self.dev, None)
         self.bus.record(
@@ -159,8 +194,8 @@ class _MemoryPicoLink:
 class _MemoryLaptopLink:
     bus: MemoryBus
 
-    def publish(self, topic: str, payload: bytes) -> None:
-        self.bus.record(LAPTOP, topic, payload, retain=False)
+    def publish(self, topic: str, payload: bytes, *, expect: Expect = OK) -> None:
+        self.bus.record(LAPTOP, topic, payload, retain=False, expect=expect)
 
 
 # MQTT
@@ -179,6 +214,7 @@ class MqttBus:
     für einen ausgeschalteten Pico aufhebt, kommen dann beim nächsten Boot an."""
     connect_timeout_s: float = 10.0
     sent: list[Sent] = field(default_factory=list)
+    generated: list[Sent] = field(default_factory=list)
     delivers_async: bool = True
     _laptop: _MqttLaptopLink | None = None
 
@@ -196,9 +232,18 @@ class MqttBus:
             self._laptop = None
 
     def record(
-        self, sender: str, topic: str, payload: bytes, *, retain: bool, will: bool = False
+        self,
+        sender: str,
+        topic: str,
+        payload: bytes,
+        *,
+        retain: bool,
+        will: bool = False,
+        expect: Expect = OK,
     ) -> None:
-        self.sent.append(Sent(self.scheduler.now, sender, topic, payload, retain, will))
+        self.sent.append(
+            Sent(self.scheduler.now, sender, topic, payload, retain, will, expect)
+        )
 
     def new_client(self, client_id: str, *, clean_session: bool) -> mqtt.Client:
         client = mqtt.Client(
@@ -219,6 +264,9 @@ class _MqttPicoLink:
         self.stats = LinkStats()
         self._client: mqtt.Client | None = None
         self._connected_once = False
+        # Während connect(): "online" trägt connect() selbst ein, on_connect nur bei
+        # Neuverbindungen, die paho von sich aus macht.
+        self._in_connect = False
         # Unbestätigte QoS-1-Nachrichten (mid). paho ruft on_publish unter seinem eigenen
         # Lock auf; publish() darf deshalb nicht unter self._acks laufen. Ein PUBACK, der vor
         # dem Eintrag ankommt, landet in _acked_early.
@@ -268,8 +316,7 @@ class _MqttPicoLink:
             self._track(
                 c.publish(status, topics.STATUS_ONLINE, qos=topics.QOS, retain=True).mid
             )
-            if self.stats.reconnects:
-                # Das erste "online" trägt connect() ein, nachdem das Abo steht.
+            if not self._in_connect:
                 self.bus.record(self.dev, status, topics.STATUS_ONLINE, retain=True)
 
         def on_subscribe(*_args: object) -> None:
@@ -292,16 +339,22 @@ class _MqttPicoLink:
         client.on_disconnect = on_disconnect
         client.on_publish = on_publish
         client.on_message = on_message
-        client.connect(self.bus.host, self.bus.port, keepalive=self.bus.keepalive_s)
-        client.loop_start()
-        if not ready.wait(self.bus.connect_timeout_s):
-            client.loop_stop()
-            msg = f"Pico {self.dev}: keine Verbindung zu {self.bus.host}:{self.bus.port}"
-            raise ConnectionError(msg)
+        self._in_connect = True
+        try:
+            client.connect(self.bus.host, self.bus.port, keepalive=self.bus.keepalive_s)
+            client.loop_start()
+            if not ready.wait(self.bus.connect_timeout_s):
+                client.loop_stop()
+                msg = f"Pico {self.dev}: keine Verbindung zu {self.bus.host}:{self.bus.port}"
+                raise ConnectionError(msg)
+        finally:
+            self._in_connect = False
         self._client = client
         self.bus.record(self.dev, status, topics.STATUS_ONLINE, retain=True)
 
-    def publish(self, topic: str, payload: bytes, *, retain: bool) -> None:
+    def publish(
+        self, topic: str, payload: bytes, *, retain: bool, expect: Expect = OK
+    ) -> None:
         if self._client is None:
             self.stats.pub_fail += 1
             return
@@ -310,8 +363,17 @@ class _MqttPicoLink:
         if info.rc not in (mqtt.MQTT_ERR_SUCCESS, mqtt.MQTT_ERR_NO_CONN):
             self.stats.pub_fail += 1
             return
-        self.bus.record(self.dev, topic, payload, retain=retain)
+        self.bus.record(self.dev, topic, payload, retain=retain, expect=expect)
         self._track(info.mid)
+
+    def drop_connection(self) -> None:
+        """Verbindung weg, Pico läuft weiter: wie :meth:`power_off`, der Broker meldet
+        ``offline``."""
+        self.power_off()
+
+    def restore_connection(self) -> None:
+        """Neu verbinden; ``reconnects`` zählt mit (``tele.mqtt``)."""
+        self.connect()
 
     def power_off(self) -> None:
         """Strom weg: offene Nachrichten noch zustellen (höchstens ``connect_timeout_s``),
@@ -358,8 +420,8 @@ class _MqttLaptopLink:
             msg = f"Laptop: keine Verbindung zu {bus.host}:{bus.port}"
             raise ConnectionError(msg)
 
-    def publish(self, topic: str, payload: bytes) -> None:
-        self.bus.record(LAPTOP, topic, payload, retain=False)
+    def publish(self, topic: str, payload: bytes, *, expect: Expect = OK) -> None:
+        self.bus.record(LAPTOP, topic, payload, retain=False, expect=expect)
         info = self._client.publish(topic, payload, qos=topics.QOS, retain=False)
         info.wait_for_publish(timeout=self.bus.connect_timeout_s)
 

@@ -142,6 +142,37 @@ Der Broker speichert Sessions und Warteschlangen je nach `MQTT_PERSISTENCE` in `
 `sqlite` (Standard, übersteht Abstürze), `snapshot` oder `none`. Nach einer Änderung
 `uv run tools/dev.py up` erneut ausführen; ein Wechsel übernimmt keine alten Sessions.
 
+### Verarbeitung (processor)
+
+Liest `raw_messages` und schreibt daraus die Daten- und Metatabellen samt Stand-Zeile je
+Nachricht in `raw_processing` ([ADR 0009](docs/adr/0009-processor.md)). Im Container:
+
+```bash
+docker compose --profile pipeline up -d processor
+```
+
+Oder lokal, mit der eigenen Rolle `processor`:
+
+```bash
+env RAW_DB_USER=processor RAW_DB_PASSWORD="$(grep '^RAW_DB_PROCESSOR_PASSWORD=' .env | cut -d= -f2-)" \
+  uv run python -m pipeline.processing
+```
+
+```powershell
+$env:RAW_DB_USER = "processor"
+$env:RAW_DB_PASSWORD = ((Get-Content .env | Select-String '^RAW_DB_PROCESSOR_PASSWORD=') -split '=', 2)[1]
+uv run python -m pipeline.processing
+```
+
+Es läuft immer nur **ein** processor; ein zweiter wartet mit der Warnung „Sperre belegt“,
+bis der erste aufhört. Was mit einzelnen Nachrichten geschah, steht in `raw_processing`
+(`result`, `error_stage`, `error_code`), nicht im Log.
+
+**Neuaufbau** nach einer Korrektur am Code: `uv run tools/dev.py rebuild-raw` stoppt den
+processor, leert alle seine Tabellen (die Originale in `raw_messages` bleiben) und startet
+ihn wieder. Bis er fertig ist (Log „Neuaufbau verarbeitet“), zeigt Grafana keine neuen
+Daten; die Verzugs-Alarme schweigen so lange.
+
 ### Broker: Anmeldung und neue Picos
 
 Ein neuer Pico braucht einen Benutzer am Broker:
@@ -170,6 +201,7 @@ warnen dann im Log, dass jedes Gerät im Netz alles darf.
 | `uv run tools/dev.py migrate` | Migrationen der Rohdaten-DB anwenden |
 | `uv run tools/dev.py down` | alles stoppen, Daten (Volumes) bleiben |
 | `uv run tools/dev.py reset-raw-db` | Rohdaten-DB **mit allen Daten löschen**, neu anlegen und migrieren (mit Rückfrage) |
+| `uv run tools/dev.py rebuild-raw` | Tabellen des processor leeren und aus `raw_messages` neu aufbauen (mit Rückfrage) |
 | `uv run tools/dev.py check` | Lint, Format, Typen und Unit-Tests |
 | `uv run tools/dev.py backup` / `restore` | noch nicht umgesetzt |
 

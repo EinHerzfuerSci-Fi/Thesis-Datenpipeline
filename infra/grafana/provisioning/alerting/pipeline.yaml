@@ -1,5 +1,6 @@
 # Alarmregeln der Pipeline (ADR 0004, ADR 0005). Erzeugt; Schwellen für den Verzug
-# sind Startwerte: MQTT 2 min, SD 30 min. Ohne Kontaktpunkt erscheinen die Alarme nur
+# sind Startwerte: MQTT 2 min, SD 30 min. Während eines Neuaufbaus schweigen die Verzugs-
+# und Fehler-Alarme des processor (pipeline_processing_rebuild_active, plan-processor.md O9). Ohne Kontaktpunkt erscheinen die Alarme nur
 # in Grafana (Alerting → Alert rules).
 apiVersion: 1
 groups:
@@ -25,12 +26,34 @@ groups:
               editorMode: "code"
               intervalMs: 1000
               maxDataPoints: 43200
+          - refId: "B"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "B"
+              # Fehlt der Gauge (processor steht), zählt er als 0: Der Alarm greift.
+              expr: "max(pipeline_processing_rebuild_active) or vector(0)"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "D"
+            datasourceUid: "__expr__"
+            model:
+              refId: "D"
+              type: "math"
+              expression: "$A * (1 - $B)"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
           - refId: "C"
             datasourceUid: "__expr__"
             model:
               refId: "C"
               type: "threshold"
-              expression: "A"
+              expression: "D"
               datasource:
                 type: "__expr__"
                 uid: "__expr__"
@@ -65,12 +88,34 @@ groups:
               editorMode: "code"
               intervalMs: 1000
               maxDataPoints: 43200
+          - refId: "B"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "B"
+              # Fehlt der Gauge (processor steht), zählt er als 0: Der Alarm greift.
+              expr: "max(pipeline_processing_rebuild_active) or vector(0)"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "D"
+            datasourceUid: "__expr__"
+            model:
+              refId: "D"
+              type: "math"
+              expression: "$A * (1 - $B)"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
           - refId: "C"
             datasourceUid: "__expr__"
             model:
               refId: "C"
               type: "threshold"
-              expression: "A"
+              expression: "D"
               datasource:
                 type: "__expr__"
                 uid: "__expr__"
@@ -99,7 +144,7 @@ groups:
             datasourceUid: "prometheus"
             model:
               refId: "A"
-              expr: "max(pipeline_processing_backlog_oldest_seconds{source=\"mqtt\"})"
+              expr: "max(pipeline_processing_backlog_oldest_seconds{source=\"mqtt\"}) unless on() (max(pipeline_processing_rebuild_active) == 1)"
               instant: true
               range: false
               intervalMs: 1000
@@ -138,7 +183,7 @@ groups:
             datasourceUid: "prometheus"
             model:
               refId: "A"
-              expr: "max(pipeline_processing_backlog_oldest_seconds{source=\"sd\"})"
+              expr: "max(pipeline_processing_backlog_oldest_seconds{source=\"sd\"}) unless on() (max(pipeline_processing_rebuild_active) == 1)"
               instant: true
               range: false
               intervalMs: 1000
@@ -242,6 +287,86 @@ groups:
         for: "0s"
         annotations:
           summary: "processor hat nach einem Trigger-Fehler angehalten (ADR 0003, B5)."
+        labels:
+          bereich: "pipeline"
+      - uid: "verarbeitung-fehler-mqtt"
+        title: "Fehler in der Verarbeitung (MQTT)"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "A"
+              # P17: error/conflict live; SD-Fehler zeigen imports_summary und incomplete.
+              expr: "sum(increase(pipeline_processing_messages_total{result=~\"error|conflict\", source=\"mqtt\"}[5m])) unless on() (max(pipeline_processing_rebuild_active) == 1)"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 0
+        dashboardUid: "pipeline-gesundheit"
+        panelId: 10
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "0s"
+        annotations:
+          summary: "MQTT-Nachrichten mit error oder conflict (raw_processing, plan-processor.md P17)."
+        labels:
+          bereich: "pipeline"
+      - uid: "neuaufbau-ohne-fortschritt"
+        title: "Neuaufbau ohne Fortschritt"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "A"
+              # O9: Während des Neuaufbaus schweigen die Verzugs-Alarme; hängt er, meldet das diese Regel.
+              expr: "(max(pipeline_processing_rebuild_active) == 1) and on() ((sum(increase(pipeline_processing_messages_total[5m])) or vector(0)) == 0)"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 0
+        dashboardUid: "pipeline-gesundheit"
+        panelId: 41
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "5m"
+        annotations:
+          summary: "Neuaufbau läuft, aber der processor verarbeitet seit 5 min nichts."
         labels:
           bereich: "pipeline"
       # Ingestor (ADR 0005, C2, angepasst durch ADR 0006): Der Verzugs-Alarm sieht nur

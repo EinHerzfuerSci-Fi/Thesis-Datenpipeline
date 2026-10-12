@@ -1,12 +1,19 @@
 """Szenario-Katalog. Zeiten in Sekunden ab Szenariobeginn."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from picosim import topics
 from picosim.device import PicoConfig
+from picosim.faults import IGNORED, STATUS_VALUE
 from picosim.scenarios import scenario
 
 if TYPE_CHECKING:
     from picosim.world import World
+
+
+# Geräte, die im Szenario nie senden: fremdes dev im Payload, Notiz zu unbekanntem Pico.
+OTHER_DEV = "0123456789abcdef"
+UNKNOWN_DEV = "00000000deadbeef"
 
 
 def _run_of(world: World, index: int) -> int:
@@ -104,3 +111,121 @@ def alerts_and_errors(w: World) -> None:
 def soak_1h(w: World) -> None:
     """3 Picos mit 10 Hz eine Stunde lang; gedacht für --pace instant."""
     w.at(5, lambda: w.laptop.start(dur=3500))
+
+
+# Störungen (plan-simulator.md §6, Schritt 3). Erwartete Ergebnisse stehen je Nachricht im
+# Manifest (Sent.expect); verlorene Nachrichten in Manifest.lost.
+
+
+@scenario(
+    "mqtt_outage",
+    duration_s=120,
+    devices=[PicoConfig(tele_interval_s=10.0) for _ in range(3)],
+)
+def mqtt_outage(w: World) -> None:
+    """Verbindungsabbrüche mit Puffer (Nachsenden in Reihenfolge und rückwärts, Ende vor
+    Start), verlorene Nachrichten (einzeln, Bereich, Rate), verlorener Start und Ende."""
+    steady, reversed_, lossy = w.picos
+    # Pico 0: Verluste und ein Abbruch mitten in der Messreihe, Nachsenden in Reihenfolge.
+    steady.faults.drop("data", seq=3).drop("data", seq=range(10, 14), times=None)
+    steady.faults.drop("data", seq=range(20, 60), rate=0.1, times=None)
+    w.at(5, lambda: w.laptop.start(steady.dev, dur=60))
+    w.at(25, lambda: steady.outage(15))
+    # Pico 1: Messreihe ganz im Abbruch, Nachsenden rückwärts: Ende vor Daten vor Start.
+    w.at(3, lambda: reversed_.outage(47, reverse=True))
+    w.at(6, lambda: reversed_.start_run(dur=20))
+    # Pico 2: Start der ersten Messreihe verloren (Platzhalter), Ende der zweiten verloren
+    # (bleibt laufend, nach dem Neustart aborted).
+    lossy.faults.drop("run", ev="start")
+    w.at(5, lambda: w.laptop.start(lossy.dev, dur=15))
+    w.at(25, lambda: lossy.faults.drop("run", ev="end"))
+    w.at(30, lambda: w.laptop.start(lossy.dev, dur=20))
+    w.at(60, lambda: lossy.reboot(delay_s=2.0, reset_cause="WDT"))
+
+
+@scenario("duplicates_and_conflicts", duration_s=60)
+def duplicates_and_conflicts(w: World) -> None:
+    """QoS-1-Wiederholungen (data, tele, info, Laptop) und Konflikte (gleicher Schlüssel,
+    anderer Inhalt) bei data, log und tag."""
+    pico = w.picos[0]
+
+    def warmer(record: dict[str, Any]) -> None:
+        record["m"]["dht22"]["t"] = round(record["m"]["dht22"]["t"] + 1.0, 2)
+
+    def other_msg(record: dict[str, Any]) -> None:
+        record["msg"] = "time synchronized (zweite Fassung)"
+
+    pico.faults.duplicate("info").duplicate("tele", seq=0).duplicate("data", seq=5)
+    pico.faults.conflict("data", warmer, seq=10).conflict("log", other_msg, seq=1)
+    state: dict[str, str] = {}
+
+    def session() -> None:
+        state["session"] = w.laptop.session("Duplikate", variety="functional")
+
+    w.at(2, session)
+    w.at(2.5, w.laptop.resend_last)
+    w.at(5, lambda: w.laptop.start(pico.dev, dur=40, session=state["session"]))
+    w.at(10, lambda: w.laptop.tag(pico.dev, _run_of(w, 0), "setup", "a"))
+    w.at(11, lambda: w.laptop.resend_last_changed(value="b"))
+    w.at(20, lambda: w.laptop.annotate("Deckel offen", dev=pico.dev))
+    w.at(21, w.laptop.resend_last)
+
+
+@scenario("garbage", duration_s=40)
+def garbage(w: World) -> None:
+    """Kaputtes JSON, Schemaverletzung, falsches dev im Payload, Datensatz auf falschem
+    Topic, unbekanntes Topic, falscher status. Unbekanntes Topic und falscher status kommen
+    nur bei MQTT_AUTH=off an (ADR 0007: ein Pico schreibt nur seine Topics)."""
+    pico = w.picos[0]
+
+    def humid(record: dict[str, Any]) -> None:
+        record["m"]["dht22"]["rh"] = 55
+
+    pico.faults.corrupt_json("data", seq=2).violate_schema("data", humid, seq=4)
+    pico.faults.wrong_dev("tele", OTHER_DEV, seq=0).wrong_topic("log", "tele", seq=3)
+    w.at(3, lambda: w.laptop.start(pico.dev, dur=25))
+    w.at(
+        10,
+        lambda: pico.inject(
+            f"thesis/{pico.dev}/debug", b'{"hello":1}', retain=False, expect=IGNORED
+        ),
+    )
+    w.at(
+        12,
+        lambda: pico.inject(
+            topics.topic("status", pico.dev),
+            b"restarting",
+            retain=True,
+            expect=STATUS_VALUE,
+        ),
+    )
+
+
+@scenario("mapping_rules", duration_s=100)
+def mapping_rules(w: World) -> None:
+    """Regeln des processor: Start mit unbekannter Session, falsche DS18B20-ROM, Alarm auf
+    fremdem Sub-Topic, Ende vor dem Start (up), zweites Ack, zweite info, run aus dem alten
+    Boot nach einem Neustart, Notiz zu einem unbekannten Pico."""
+    pico = w.picos[0]
+    pico.faults.wrong_alarm_topic("temp_low").end_before_start()
+
+    def set_temperature(value: float) -> None:
+        pico.environment.base_t = value
+
+    def start_second() -> None:
+        pico.double_ack_next()
+        w.laptop.start(pico.dev, dur=10)
+
+    def reboot_with_stale_run() -> None:
+        pico.stale_run_after_reboot(3)
+        pico.reboot(delay_s=2.0, reset_cause="WDT")
+
+    w.at(3, lambda: w.laptop.start(pico.dev, dur=15, session=w.laptop.new_id()))
+    w.at(6, lambda: pico.wrong_rom(2))
+    w.at(8, lambda: set_temperature(31.5))
+    w.at(13, lambda: set_temperature(22.0))
+    w.at(25, start_second)
+    w.at(40, pico.repeat_info)
+    w.at(45, lambda: w.laptop.start(pico.dev, dur=40))
+    w.at(55, reboot_with_stale_run)
+    w.at(70, lambda: w.laptop.annotate("Notiz zu fremdem Pico", dev=UNKNOWN_DEV))

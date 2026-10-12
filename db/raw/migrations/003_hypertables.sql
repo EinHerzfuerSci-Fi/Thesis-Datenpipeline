@@ -55,13 +55,41 @@ CREATE TABLE raw_processing (
     record_uuid uuid NULL,
     duplicate_of bigint NULL,
 
-    PRIMARY KEY (raw_id, ts_received)
+    PRIMARY KEY (raw_id, ts_received),
+
+    -- Fehlerangaben genau bei result = 'error' (docs/plan-processor.md, P8).
+    CONSTRAINT raw_processing_error_fields CHECK (
+        (result = 'error') = (error_stage IS NOT NULL)
+        AND (result = 'error') = (error_code IS NOT NULL)
+        AND (result = 'error') = (error IS NOT NULL)
+    ),
+
+    CONSTRAINT raw_processing_duplicate_of CHECK (
+        (duplicate_of IS NOT NULL) = (result IN ('duplicate', 'conflict'))
+    ),
+
+    CONSTRAINT raw_processing_duplicate_of_not_self CHECK (duplicate_of <> raw_id)
 ) WITH (
     tsdb.hypertable,
     tsdb.partition_column = 'ts_received',
     tsdb.chunk_interval = '1 day',
     tsdb.columnstore = false
 );
+
+-- Suche nach der ersten Kopie eines Datensatzes, je Schlüsselform ein Index über die
+-- ersten Kopien (docs/plan-processor.md, 5.5). Ohne Zeitspalte: Die Untergrenze für
+-- ts_received schließt alte Chunks aus, der Index gilt je Chunk.
+CREATE INDEX raw_processing_first_data
+    ON raw_processing (device_id, run_id, seq, source)
+    WHERE kind = 'data' AND result IN ('ok', 'superseded');
+
+CREATE INDEX raw_processing_first_boot
+    ON raw_processing (device_id, boot_id, kind, seq, source)
+    WHERE kind <> 'data' AND seq IS NOT NULL AND result IN ('ok', 'superseded');
+
+CREATE INDEX raw_processing_first_uuid
+    ON raw_processing (kind, record_uuid)
+    WHERE record_uuid IS NOT NULL AND result IN ('ok', 'superseded');
 
 CREATE FUNCTION raw_processing_check_raw() RETURNS trigger
 LANGUAGE plpgsql AS $$

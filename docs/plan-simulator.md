@@ -1,7 +1,7 @@
 # Plan: Pico-Simulator für Tests der Pipeline
 
-Stand: 2026-10-02
-Status: Schritte 0–2 umgesetzt (ohne SD-Karte), siehe [Abschnitt 10](#10-umsetzung-in-schritten)
+Stand: 2026-10-06 (§4–§7 und Schritt 3 für den `processor` ergänzt, siehe [`plan-processor.md`](plan-processor.md))
+Status: Schritte 0–4 umgesetzt (ohne SD-Karte), siehe [Abschnitt 10](#10-umsetzung-in-schritten)
 Basis: `datenspec` v0.3.0, JSON-Kopie in [`schemas/v3/`](../schemas/v3/) (Nachrichten tragen `v` = 2), Ingest nach [ADR 0003](adr/0003-ingest-elt.md)
 
 ## 1. Ziel
@@ -54,7 +54,7 @@ simulator/
 
 In der Haupt-`pyproject.toml`: `[tool.uv.workspace]`, `picosim = { workspace = true }` unter `[tool.uv.sources]`, `picosim` und `jsonschema` in der Gruppe `dev`, `simulator/tests` in `testpaths`.
 
-Noch nicht umgesetzt: `faults.py` (Schritt 3) und die SD-Ausgabe (nach der Firmware).
+Noch nicht umgesetzt: die SD-Ausgabe (nach der Firmware). `faults.py` (Schritt 3) ist seit 2026-10-06 da.
 
 ## 3. Modell eines simulierten Picos
 
@@ -122,7 +122,7 @@ Deterministische Signalmodelle mit Rauschen aus dem Seed (`numpy.random.Generato
 
 ## 4. Ausgänge (Sinks)
 
-Jeder Datensatz entsteht einmal als `datenspec`-Modell und wird an alle aktiven Sinks gegeben. Fehlerinjektion sitzt **zwischen** Modell und Sink, damit ein Fehler gezielt nur einen Weg trifft (z. B. Verlust nur bei MQTT).
+Jeder Datensatz entsteht einmal als `dict` nach dem Schema (`picosim` baut ihn selbst, ohne `datenspec`, siehe §2) und wird an alle aktiven Sinks gegeben. Fehlerinjektion sitzt **zwischen** Modell und Sink, damit ein Fehler gezielt nur einen Weg trifft (z. B. Verlust nur bei MQTT).
 
 | Sink | Verhalten |
 |---|---|
@@ -132,11 +132,11 @@ Jeder Datensatz entsteht einmal als `datenspec`-Modell und wird an alle aktiven 
 
 ## 5. Laptop-Seite
 
-`laptop.py` erzeugt `cmd`, `session` (mit `variety`), `annotation` und `tag` aus den `datenspec`-Modellen und sendet sie auf die Laptop-Topics. Damit sind Szenarien wie „Session mit drei Picos starten, Tag setzen, einen Pico manuell stoppen“ vollständig simulierbar, bevor die Laptop-CLI (`src/pipeline/control/`) existiert. Sobald es sie gibt, laufen Integrationstests zusätzlich mit der echten CLI gegen simulierte Picos (`picosim listen`).
+`laptop.py` erzeugt `cmd`, `session` (mit `variety`), `annotation` und `tag` nach dem Schema (ohne `datenspec`, siehe §2) und sendet sie auf die Laptop-Topics. Damit sind Szenarien wie „Session mit drei Picos starten, Tag setzen, einen Pico manuell stoppen“ vollständig simulierbar, bevor die Laptop-CLI (`src/pipeline/control/`) existiert. Sobald es sie gibt, laufen Integrationstests zusätzlich mit der echten CLI gegen simulierte Picos (`picosim listen`).
 
 ## 6. Fehlerinjektion
 
-**Stand:** umgesetzt sind Neustart, Sensor-Ausfall (`err`, Messwert `null`), DS18B20-Einschaltwert und Start ohne NTP-Synchronisation. Der Rest folgt in Schritt 3; Zeilen, die die SD-Karte brauchen, warten auf die Firmware.
+**Stand (2026-10-06):** alle Zeilen mit Weg MQTT oder beide sind umgesetzt (Schritt 3); Zeilen, die die SD-Karte brauchen, warten auf die Firmware. Retained-Neuzustellungen beim Reconnect des Ingestors erzeugt nicht der Simulator, sondern der Test (Ingestor neu starten); `Manifest.retained_last()` liefert, was der Broker dann erneut zustellt.
 
 Deklarativ pro Szenario, jede Störung landet mit dem erwarteten Ergebnis im Manifest.
 
@@ -144,8 +144,9 @@ Deklarativ pro Szenario, jede Störung landet mit dem erwarteten Ergebnis im Man
 |---|---|---|
 | Nachricht verloren (Einzelne, Bereich, Rate) | MQTT | Lücke in `measurements.seq` (MQTT), SD vollständig |
 | QoS-1-Wiederholung (gleiche Bytes, `dup`-Flag) | MQTT | `duplicate` |
-| Retained-Neuzustellung (`info`, `alert`, `status`) beim Reconnect des Ingestors | MQTT | `duplicate` |
-| Broker-Ausfall mit Pufferung, Nachsenden in Reihenfolge oder vertauscht | MQTT | alle `ok`, `buf.fill` steigt, `mqtt.reconnects` zählt |
+| Retained-Neuzustellung (`info`, `alert`) beim Reconnect des Ingestors | MQTT | `duplicate` |
+| Retained-Neuzustellung von `status` | MQTT | `ok`, weitere Zeile in `device_status` mit `mqtt_retained = true` (`status` hat keinen Schlüssel) |
+| Broker-Ausfall mit Pufferung, Nachsenden in Reihenfolge oder vertauscht | MQTT | alle `ok`, `buf.fill` steigt, `mqtt.reconnects` zählt; kommt das Ende vor dem Start, füllt der Start den beendeten Platzhalter (`run_events` `finished → finished`) |
 | Verbindungsabbruch ohne Disconnect | MQTT | Last Will → `device_status = offline` |
 | gleicher Schlüssel, anderer Inhalt (doppelt vergebenes `seq`) | beide | `conflict` |
 | zweite, längere SD-Kopie derselben Messreihe | SD | überlappende Zeilen `duplicate`, Rest `ok` |
@@ -154,19 +155,31 @@ Deklarativ pro Szenario, jede Störung landet mit dem erwarteten Ergebnis im Man
 | kaputtes JSON mitten in der Datei | beide | `error`/`json` |
 | gültiges JSON, Schema verletzt (z. B. `rh` = 55 statt 0,55) | beide | `error`/`schema` |
 | `dev` im Topic ≠ `dev` im Payload | MQTT | `error`/`mapping` |
+| `k` im Payload passt nicht zum Topic; `alarm_id` im Topic ≠ `id` im Payload | MQTT | `error`/`mapping` |
 | unbekanntes Topic unter `thesis/` | MQTT | `ignored` |
 | Neustart während einer Messreihe | beide | kein Ende, `runs_current.effective_state = aborted` |
 | Ende geht per MQTT verloren, liegt auf SD | MQTT | erst `overdue`/`aborted`, nach SD-Import `finished` |
 | Start geht verloren | MQTT | Platzhalter-Messreihe, SD-Import ergänzt |
-| `data` mit unbekannter `session` | beide | Platzhalter in `sessions` |
+| Start-Datensatz bzw. Befehl mit unbekannter `session` | beide | Platzhalter in `sessions` |
 | Start ohne NTP-Sync, später Sync mit Sprung | beide | `ts_quality = estimated`, dann `synced` |
 | Sensor-Ausfall, DS18B20 85,0 °C, Sättigung TCS3448 | beide | `ok`, Werte `null` bzw. markiert |
+| `run` aus einem früheren Boot im Header (Firmware-Fehler nach Neustart) | MQTT | `error`/`mapping` (`run_boot_mismatch`) |
+| DS18B20-Schlüssel in `data` ≠ `info.ds18b20.rom` | MQTT | `error`/`mapping` (`ds18b20_rom_mismatch`); fehlt `info` vorher, `ok` |
+| zweites Ack zum selben Befehl mit neuer `seq` | MQTT | `error`/`db` (`UNIQUE (cmd_id, device_id, source)`) |
+| Ende mit kleinerem `up` als der Start | MQTT | `error`/`db` (`runs_end_after_start`) |
+| zweite `info` desselben Boots mit anderer `seq` | MQTT | nach `plan-processor.md` O5 (Empfehlung `conflict`) |
+| Notiz (`annotation`) zu einem Pico, der nie gesendet hat | MQTT | `ok`, neue Zeile in `devices` |
+| `status` mit anderem Inhalt als `online`/`offline` | MQTT | `error`/`schema` |
 
-Ungültige Nachrichten lassen sich aus den Modellen nicht bauen. `faults.py` verändert deshalb das serialisierte `dict` bzw. die Bytes **nach** der Modell-Erzeugung.
+Die Bausteine von `picosim` erzeugen nur spec-treue Nachrichten. `faults.py` verändert deshalb das `dict` bzw. die Bytes **nach** der Erzeugung; Störungen, die einen Zustand des Picos brauchen (`run` über einen Neustart, falsche ROM), setzt es am Gerät.
+
+**Umfang von Schritt 3** (entschieden 2026-10-06, `plan-processor.md` P16): alle Zeilen mit Weg MQTT oder beide, einschließlich der Fälle aus dem `processor`-Plan (`run` aus früherem Boot, ROM, zweites Ack, Ende vor Start, zweite `info`, Notiz zu unbekanntem Pico, falscher `status`). Zeilen nur mit Weg SD warten auf die Firmware; der `processor` testet sie mit Buildern.
+
+**Unter den Broker-ACLs** (ADR 0007, `MQTT_AUTH=on`) darf ein Pico nur seine eigenen Topics beschreiben: Das unbekannte Topic aus `garbage` verwirft der Broker dann still, es kommt nur bei `MQTT_AUTH=off` an. `dev` im Payload ≠ `dev` im Topic wird deshalb über den Payload erzeugt, nicht über ein fremdes Topic.
 
 ## 7. Manifest (Testorakel)
 
-Nach jedem Lauf schreibt der Simulator ein Manifest (JSON mit `--manifest`, zusätzlich als Python-Objekt für pytest). **Stand:** Picos, Boots mit Uhrparametern und Synchronisationen, Messreihen mit `n_data` und Endgrund (bzw. `null` bei Abbruch) sowie alle gesendeten Nachrichten sind enthalten; Störungen und erwartete `result`-Werte kommen mit Schritt 3.
+Nach jedem Lauf schreibt der Simulator ein Manifest (JSON mit `--manifest`, zusätzlich als Python-Objekt für pytest). **Stand:** Picos, Boots mit Uhrparametern und Synchronisationen, Messreihen mit `n_data` und Endgrund (bzw. `null` bei Abbruch), die erzeugten (`generated`) und gesendeten Nachrichten (`sent`, je mit erwartetem `result`/`error_stage`/`error_code` aus `plan-processor.md`), verlorene Nachrichten (`lost`) und die Störungen, die gegriffen haben (`faults`). Die JSON-Fassung enthält die Zählungen je Ergebnis; `--dump` schreibt die Erwartung je Nachricht mit.
 
 Zielumfang:
 
@@ -225,8 +238,9 @@ Ein Test besteht dann im Kern aus `manifest = simulate("mqtt_outage")` und `asse
 | `device_start` | Start und Stopp am Gerät, `cmd_id = null`, unbegrenzt | ✅ |
 | `alerts_and_errors` | `alert` raised/cleared mit `ref_seq`, `err`, Sensor `null`, 85,0 °C | ✅ |
 | `soak_1h` (`instant`) | 3 Picos × 10 Hz × 1 h = 105.000 `data`; ~20 s offline | ✅ |
-| `mqtt_outage` | Puffer, Nachsenden, Lücken nur bei MQTT | Schritt 3 |
-| `duplicates_and_conflicts`, `garbage` | `duplicate`, `conflict`, `json`, `schema`, `mapping`, `ignored` | Schritt 3 |
+| `mqtt_outage` | Puffer, Nachsenden in Reihenfolge und rückwärts (Ende vor Start), Last Will beim Abbruch, Verluste einzeln/Bereich/Rate, verlorener Start und verlorenes Ende | ✅ |
+| `duplicates_and_conflicts`, `garbage` | `duplicate`, `conflict`, `json`, `schema`, `mapping`, `ignored` | ✅ |
+| `mapping_rules` | Fälle aus dem `processor`-Plan: Start mit unbekannter Session, falsche ROM, Alarm auf fremdem Sub-Topic, Ende mit kleinerem `up`, zweites Ack, zweite `info`, `run` aus dem alten Boot, Notiz zu unbekanntem Pico (falscher `status` steht in `garbage`) | ✅ |
 | `lost_end_then_sd`, `sd_power_loss` | SD-Import, `incomplete` | nach der Firmware |
 
 ## 9. Entscheidungen
@@ -251,8 +265,8 @@ Ein Test besteht dann im Kern aus `manifest = simulate("mqtt_outage")` und `asse
 | 0 | Workspace, Paketgerüst, CLI | ✅ |
 | 1 | Uhr, Flash, Sensoren, Datensätze, Bus im Prozess, Tests aus 8.1 | ✅ |
 | 2 | MQTT mit eigenem Client pro Pico und Laptop, Last Will, Befehle (3.3), `laptop.py`, `picosim run` und `picosim listen` | ✅ |
-| 3 | `faults.py` für den MQTT-Weg, Szenarien `mqtt_outage`, `duplicates_and_conflicts`, `garbage` | offen |
-| 4 | pytest-Fixtures für DB und Pipeline-Dienste, `assert_db_matches_manifest` | sobald Ingestor und `processor` stehen |
+| 3 | `faults.py` für den MQTT-Weg (Umfang in §6), Szenarien `mqtt_outage`, `duplicates_and_conflicts`, `garbage`, `mapping_rules`; Manifest mit erwarteten Ergebnissen; Voraussetzung für `plan-processor.md` | ✅ 2026-10-06 |
+| 4 | pytest-Fixtures für DB und Pipeline-Dienste, `assert_db_matches_manifest` | ✅ 2026-10-11 (`tests/integration/manifest_check.py`, `services.py`, `test_processing_e2e.py`) |
 | 5 | SD-Ausgabe, Golden Files, SD-Szenarien | nach der Firmware |
 
 ## 11. Bedienung

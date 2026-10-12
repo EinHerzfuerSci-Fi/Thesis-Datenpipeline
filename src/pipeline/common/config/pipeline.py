@@ -52,3 +52,26 @@ DB_CONNECT_OPTIONS: dict[str, Any] = {
     "keepalives_count": 3,
     "tcp_user_timeout": 30_000,
 }
+
+# --- processor (docs/plan-processor.md, Abschnitt 10) -----------------------------------
+
+# Advisory-Lock: nur ein processor; der Neuaufbau nimmt dieselbe Sperre (P6, P15).
+# Verschieden von pipeline.migrate.LOCK_ID (Migrationen).
+PROCESSOR_LOCK_ID = 2026_1006
+# Höchstens so viele Nachrichten pro Batch und Transaktion (P5).
+PROCESSING_MAX_BATCH = 1000
+# Takt der Abholung, wenn der letzte Batch nicht voll war (P3).
+PROCESSING_POLL_S = 1.0
+# Fenster der Abholabfrage: ts_received >= now() - W (P2); auch Untergrenze der Suche
+# nach der ersten Kopie (P7).
+PROCESSING_WINDOW_S = 600
+# Abstand der vollen Durchläufe (zusätzlich beim Start und nach jedem Neuverbinden).
+PROCESSING_SWEEP_INTERVAL_S = 3600
+# Belegte Sperre: so oft erneut versuchen.
+PROCESSING_LOCK_RETRY_S = 10.0
+# Geordnetes Beenden: Docker schickt nach 10 s SIGKILL.
+PROCESSING_STOP_TIMEOUT_S = 8.0
+# Schema-, Rechte- oder Programmfehler: Pausen zwischen den Versuchen, danach Ende.
+PROCESSING_FATAL_RETRY_PAUSES_S = (1.0, 2.0, 4.0, 8.0, 16.0)
+# Länge von raw_processing.error; längere Meldungen werden gekürzt.
+PROCESSING_ERROR_MAX_LEN = 500

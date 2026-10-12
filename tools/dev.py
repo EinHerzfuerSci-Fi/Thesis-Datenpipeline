@@ -163,6 +163,40 @@ def reset_raw_db(
     migrate()
 
 
+@app.command("rebuild-raw")
+def rebuild_raw(
+    yes: Annotated[bool, typer.Option("--yes", help="ohne Rückfrage")] = False,
+) -> None:
+    """Projektionen der Rohdaten-DB leeren und vom processor neu aufbauen lassen.
+
+    Stoppt den processor, leert als migrator alle Tabellen, die er schreibt (raw_messages
+    bleibt), und startet ihn wieder (docs/plan-processor.md, 9).
+    """
+    if not yes:
+        typer.confirm(
+            "Leert alle Tabellen des processor (Datentabellen, runs, boots, raw_processing, "
+            "clock_corrections …) und baut sie aus raw_messages neu auf. Fortfahren?",
+            abort=True,
+        )
+    compose("--profile", "pipeline", "stop", "processor")
+    compose(
+        "--profile",
+        "pipeline",
+        "run",
+        "--rm",
+        "migrate",
+        "python",
+        "-m",
+        "pipeline.migrate.rebuild",
+    )
+    compose("--profile", "pipeline", "up", "-d", "processor")
+    typer.echo(
+        "Neuaufbau läuft: Bis der processor fertig ist (Log „Neuaufbau verarbeitet“), "
+        "zeigt Grafana keine neuen Daten; die Verzugs-Alarme schweigen so lange.",
+        err=True,
+    )
+
+
 @app.command()
 def check() -> None:
     """Lint, Format, Typen und Unit-Tests prüfen."""

@@ -133,7 +133,8 @@ def _write_outputs(result: Manifest, manifest: Path | None, dump: Path | None) -
                     "topic": s.topic,
                     "retain": s.retain,
                     "will": s.will,
-                    "payload": s.payload.decode(),
+                    "expect": s.expect.to_json(),
+                    "payload": s.payload.decode(errors="replace"),
                 }
                 f.write(json.dumps(line, ensure_ascii=False) + "\n")
 

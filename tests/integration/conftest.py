@@ -5,7 +5,7 @@
 """
 
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -24,6 +24,7 @@ from containers import (
     wait_for_port,
 )
 from pydantic import SecretStr
+from services import Service, launch
 
 from pipeline.common.config.db import RawDbSettings
 from pipeline.common.mqtt_auth import SERVICE_USERS, hash_password_file, users_from_env
@@ -69,11 +70,21 @@ def raw_db_session() -> Iterator[RawDb]:
         yield db
 
 
+# Originale und alle Tabellen, die der processor schreibt, dazu clock_corrections (FK auf
+# boots); Identity-Spalten wieder ab 1 wie in einer frischen DB.
+TRUNCATE_ALL = (
+    "TRUNCATE raw_messages, imports, ingest_events, raw_processing, measurements, "
+    "tcs_captures, telemetry, alerts, errors, logs, command_acks, commands, "
+    "device_status, annotations, run_events, run_tags, runs, sessions, boots, devices, "
+    "clock_corrections RESTART IDENTITY"
+)
+
+
 @pytest.fixture
 def raw_db(raw_db_session: RawDb) -> RawDb:
-    """Rohdaten-DB, vor jedem Test geleert (Tabellen der Ingest-Dienste)."""
+    """Rohdaten-DB, vor jedem Test geleert (Originale und Tabellen des processor)."""
     with raw_db_session.connect() as conn:
-        conn.execute("TRUNCATE raw_messages, imports, ingest_events")
+        conn.execute(TRUNCATE_ALL)
     return raw_db_session
 
 
@@ -106,3 +117,46 @@ def auth_broker(mqtt_auth_dir: Path) -> Iterator[Broker]:
     with container:
         wait_for_port("127.0.0.1", port)
         yield Broker("127.0.0.1", port, container)
+
+
+@pytest.fixture
+def start_ingestor(raw_db: RawDb, tmp_path: Path) -> Iterator[Callable[..., Service]]:
+    """Ingestor als Subprozess; ohne ``mqtt_env`` mit ``MQTT_AUTH=off`` (Broker der Tests)."""
+    started: list[Service] = []
+
+    def start(broker: Broker, mqtt_env: dict[str, str] | None = None) -> Service:
+        port = free_port()
+        env = raw_db.env("ingestor") | {
+            "MQTT_HOST": broker.host,
+            "MQTT_PORT": str(broker.port),
+            "METRICS_PORT": str(port),
+        }
+        env |= mqtt_env if mqtt_env is not None else {"MQTT_AUTH": "off"}
+        log_path = tmp_path / f"ingestor-{len(started)}.jsonl"
+        service = launch("pipeline.ingest_mqtt", env, log_path, port)
+        started.append(service)
+        return service
+
+    yield start
+    for service in started:
+        if service.proc.poll() is None:
+            service.kill()
+
+
+@pytest.fixture
+def start_processor(raw_db: RawDb, tmp_path: Path) -> Iterator[Callable[[], Service]]:
+    """``python -m pipeline.processing`` als Subprozess (Rolle ``processor``)."""
+    started: list[Service] = []
+
+    def start() -> Service:
+        port = free_port()
+        env = raw_db.env("processor") | {"METRICS_PORT": str(port)}
+        log_path = tmp_path / f"processor-{len(started)}.jsonl"
+        service = launch("pipeline.processing", env, log_path, port)
+        started.append(service)
+        return service
+
+    yield start
+    for service in started:
+        if service.proc.poll() is None:
+            service.kill()

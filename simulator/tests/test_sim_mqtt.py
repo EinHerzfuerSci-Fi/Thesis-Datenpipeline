@@ -81,3 +81,28 @@ def test_cmd_all_reaches_each_pico_client(mqtt_broker: MqttOptions) -> None:
     collector, _ = _run("session_three_picos", mqtt_broker, seed=103)
     acks = [m.topic for m in collector.received if m.topic.endswith("/cmd/ack")]
     assert len(acks) == len(set(acks)) == 3
+
+
+@pytest.mark.parametrize(
+    ("name", "seed"),
+    [("mqtt_outage", 104), ("duplicates_and_conflicts", 105), ("garbage", 106)],
+)
+def test_fault_scenarios_arrive_as_sent(
+    mqtt_broker: MqttOptions, name: str, seed: int
+) -> None:
+    """Auch mit Störungen kommt beim Broker genau an, was ``sent`` nennt: nachgesendete
+    Puffer, doppelte Bytes, kaputtes JSON, unbekanntes Topic (Broker ohne ACLs)."""
+    collector, sent = _run(name, mqtt_broker, seed)
+    got = sorted((m.topic, bytes(m.payload)) for m in collector.received)
+    assert got == sorted((s.topic, s.payload) for s in sent)
+
+
+def test_outage_reconnects_with_last_will(mqtt_broker: MqttOptions) -> None:
+    collector, sent = _run("mqtt_outage", mqtt_broker, seed=107)
+    steady = sent[0].sender
+    status = [
+        bytes(m.payload)
+        for m in collector.received
+        if m.topic == f"thesis/{steady}/status"
+    ]
+    assert status == [b"online", b"offline", b"online", b"offline"]

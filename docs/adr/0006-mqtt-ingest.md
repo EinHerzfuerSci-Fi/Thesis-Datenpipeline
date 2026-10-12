@@ -98,7 +98,7 @@ Auffällig ist die **DB-Seite**: ~3,5 ms CPU pro Nachricht bei Einzel-Statements
 
 **Speicher:** Nach dem Lauf belegen 6.000 Nachrichten ~3,5 KB pro Nachricht (`raw_messages` 1,8 KB, `tcs_captures` 1,4 KB, `measurements` 0,27 KB, jeweils mit Indizes). Bei 30 Nachrichten/s sind das ~9 GB pro Tag, bei 3/s ~0,9 GB. Das deckt sich mit der Schätzung in ADR 0001, D1.
 
-**Einordnung nach ADR 0003:** Der Ingestor schreibt nur noch `raw_messages`. Für ihn zählt die Erkenntnis „ein Statement pro Batch statt pro Zeile“; `raw_messages` hat keine FK-Trigger, die Fixkosten pro Statement sind kleiner. Die Zahlen für `measurements` und `tcs_captures` gelten für den `processor`.
+**Einordnung nach ADR 0003:** Der Ingestor schreibt nur noch `raw_messages`. Für ihn zählt die Erkenntnis „ein Statement pro Batch statt pro Zeile“; `raw_messages` hat keine FK-Trigger, die Fixkosten pro Statement sind kleiner. Die Zahlen für `measurements` und `tcs_captures` gelten für den `processor`. **(angepasst durch ADR 0009)** Der `processor` schreibt per `COPY` direkt in die Zieltabellen, ohne temporäre Tabelle und ohne `ON CONFLICT`; Kopien erkennt er vorher über `raw_processing` ([ADR 0009](0009-processor.md), A2).
 
 ### M3: Ende zu Ende
 
