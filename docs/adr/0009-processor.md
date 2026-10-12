@@ -153,11 +153,11 @@ Startet der `processor` während eines Neuaufbaus neu, ist `raw_processing` nich
 ## Folgen
 
 - Der `processor` schreibt als einziger Dienst die Daten- und Metatabellen; ein Neuaufbau mit demselben Code ergibt dieselben Tabellen (bis auf die Lücke B2).
-- Live kommt zum Verzug des Ingestors (~1 s) höchstens ~1 s hinzu; die Messungen stehen im Plan (Schritt 13).
+- Live kommt zum Verzug des Ingestors (~1 s) höchstens ~1 s hinzu. Gemessen (2026-10-11, `soak_1h`, 105.220 Nachrichten, Mac mit OrbStack): Rückstau und Neuaufbau mit ~3.700 Nachrichten/s, ~119 µs CPU des `processor` pro Nachricht; Fenster 15 ms, `processing_backlog` 24 ms ([Plan, Abschnitt 16](../plan-processor.md#16-messung-schritt-13)).
 - Unter den Broker-ACLs (ADR 0007) kann ein Pico kein unbekanntes Topic senden; `ignored` entsteht im Betrieb also nur über Fehlkonfiguration bzw. bei `MQTT_AUTH=off`.
 
 ## Offene Punkte
 
-- Startwerte der Verzugs-Schwellen (2 min / 30 min) gegen die Messwerte prüfen (ADR 0005).
+- Verzugs-Schwellen (ADR 0005): MQTT 2 min passt zu den Messwerten; SD 30 min ist großzügig (eine Datei mit 86.000 Zeilen ist nach ~25 s verarbeitet). Startwerte vorerst unverändert; Senken auf z. B. 10 min offen.
 - Ob die SQL-Alarme auf `processing_backlog` bei großen Datenmengen zu teuer werden (lesen jede Minute alles).
 - SD-Importer: Vorgabe `imported_at` = `ts_received` aller Zeilen einer Datei umsetzen.

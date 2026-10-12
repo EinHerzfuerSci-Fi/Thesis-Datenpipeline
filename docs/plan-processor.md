@@ -1,7 +1,7 @@
 # Plan: Verarbeitung (`processor`)
 
 Stand: 2026-10-06
-Status: alle Fragen entschieden (2026-10-06), siehe [Abschnitt 2](#2-entscheidungen-2026-10-06) und [Abschnitt 13](#13-offene-fragen); Schritte 1–12 umgesetzt
+Status: alle Fragen entschieden (2026-10-06), siehe [Abschnitt 2](#2-entscheidungen-2026-10-06) und [Abschnitt 13](#13-offene-fragen); alle Schritte (1–13) umgesetzt
 Basis: [ADR 0002](adr/0002-rohdaten-db-spalten.md) (Spalten, Schlüssel, Zeit), [ADR 0003](adr/0003-ingest-elt.md) (ELT, `raw_processing`, SD-Abschluss, Neuaufbau), [ADR 0004](adr/0004-logging.md) (A2, D2), [ADR 0005](adr/0005-metriken.md) (A4, B4, C2), [ADR 0006](adr/0006-mqtt-ingest.md) (I7, I8, M2), [`plan-mqtt-ingest.md`](plan-mqtt-ingest.md) (8.5), [`plan-simulator.md`](plan-simulator.md) (Schritt 3), `datenspec` v0.3.0
 
 ## 1. Ziel
@@ -403,7 +403,7 @@ Jeder Schritt endet mit grünen Tests und `uv run tools/dev.py check`.
 | 10 | `migrate/rebuild.py`, `tools/dev.py rebuild-raw` | Integration: Neuaufbau; ✅ 2026-10-11 (`tests/integration/test_processing_rebuild.py`: dieselben Tabellen nach dem Neuaufbau, Abbruch bei gehaltener Sperre, Tabellenliste gegen die Rechte) |
 | 11 | Szenarien mit Störungen aus Schritt 1, `assert_db_matches_manifest` (Simulator-Plan Schritt 4) | Integration: alle Szenarien; ✅ 2026-10-11 (`tests/integration/test_processing_e2e.py`, alle 12 Szenarien über Mosquitto → Ingestor → processor, danach Neustart des Ingestors mit erneut zugestellten Retained-Nachrichten; `tests/integration/manifest_check.py`) |
 | 12 | Doku: ADR 0009 (O7), Anpassungen ADR 0002/0003/0005, architecture.md, README (Dienst starten, Neuaufbau) | Review; ✅ 2026-10-11 (ADR 0009; Hinweise in ADR 0002, 0003, 0005, 0006; architecture.md §4.4, §8, §10; README) |
-| 13 | Messung: Rückstau (`soak_1h --pace instant`, ~105.000 Nachrichten), Neuaufbau, Dauer der Abfragen (Fenster, Durchlauf, `processing_backlog`); Startwerte der Verzugs-Schwellen prüfen (ADR 0005, offen) | Ergebnisse im Plan bzw. ADR 0009 |
+| 13 | Messung: Rückstau (`soak_1h --pace instant`, ~105.000 Nachrichten), Neuaufbau, Dauer der Abfragen (Fenster, Durchlauf, `processing_backlog`); Startwerte der Verzugs-Schwellen prüfen (ADR 0005, offen) | Ergebnisse im Plan bzw. ADR 0009; ✅ 2026-10-11 (Abschnitt 16) |
 
 ## 15. Annahmen, die vor dem Betrieb geprüft werden
 
@@ -417,3 +417,27 @@ Jeder Schritt endet mit grünen Tests und `uv run tools/dev.py check`.
 | `validate_json` meldet ungültiges JSON als Fehlertyp `json_invalid`, getrennt von Schemafehlern | Unit-Test (Schritt 3) |
 | ein Session-Advisory-Lock fällt beim Verbindungsabbruch weg | Integrationstest Sperre (Schritt 7) |
 | `COPY` in eine Hypertable mit FKs braucht nur `INSERT` | Integrationstest Rechte (Schritt 2) |
+
+## 16. Messung (Schritt 13)
+
+Gemessen am 2026-10-11 mit [`benchmarks/processor/measure.py`](../benchmarks/processor/measure.py) auf einem Mac (Apple Silicon) mit OrbStack: TimescaleDB 2.30.1 im Container, `processor` in-process (der echte `ProcessorService`, Rolle `processor`), Szenario `soak_1h` (3 Picos × 10 Hz × 1 h, `--pace instant`) als `ingestor` vorab angelandet. Die DB-CPU ist nicht getrennt gemessen.
+
+| Messung | Ergebnis |
+|---|---|
+| Nachrichten in `raw_messages` | 105.220 |
+| Rückstau abbauen (Start mit leerer `raw_processing` = Neuaufbau-Durchlauf) | 28,2 s, **~3.700 Nachrichten/s** |
+| CPU des `processor` | 12,5 s, **~119 µs pro Nachricht** (Parsen, Abbilden, Schreiben aus Sicht des Clients) |
+| Neuaufbau: `TRUNCATE … RESTART IDENTITY` | 0,08 s |
+| Neuaufbau: erneut verarbeiten | 28,4 s, ~3.700 Nachrichten/s |
+| Fensterabfrage (alles verarbeitet) | 15 ms |
+| erster Batch eines Durchlaufs (alles verarbeitet, liest alles) | 100 ms |
+| `SELECT count(*) FROM processing_backlog` (Grafana-Regel „Verzug (DB)“) | 24 ms |
+| Größe: `raw_messages` / `raw_processing` / `measurements` / `tcs_captures` | 190 / 30 / 27 / 142 MB |
+
+**Einordnung:**
+
+- Die Schätzung aus Abschnitt 1 (≥ ~1.500 Nachrichten/s) wird gut erreicht. Eine SD-Datei mit 86.000 Zeilen braucht damit ~25 s; ein Neuaufbau eines Monats bei 3 Nachrichten/s (~8 Mio. Nachrichten) ~35–40 min, nicht 1–2 h.
+- `raw_processing` ist mit ~16 % von `raw_messages` etwas größer als die ~10 % aus ADR 0003 B3; die partiellen Indizes kommen hinzu.
+- Die Abfragen bleiben bei dieser Menge im zweistelligen Millisekundenbereich; die Grafana-Regel auf `processing_backlog` (jede Minute, liest alles) ist vorerst unkritisch, wächst aber linear (ADR 0009, offene Punkte).
+- **Verzugs-Schwellen** (ADR 0005, Startwerte): MQTT 2 min passt (live ~1 s Batch-Frist des Ingestors plus ~1 s Polling). SD 30 min ist großzügig: Eine große Datei ist nach ~1 min verarbeitet. Die Startwerte bleiben unverändert; ob SD auf z. B. 10 min sinken soll, ist deine Entscheidung (ADR 0009, offene Punkte).
+
