@@ -155,7 +155,7 @@ Ein Messzyklus (`k = data`). DHT22 und DS18B20 als Spalten, der TCS3448 in `tcs_
 | `ds18b20_t_c` | `double precision`, nullable, `CHECK (ds18b20_t_c between -55 and 125)` | Wert in `m.ds18b20` |
 
 - `NULL` = Sensor hat nicht geantwortet.
-- Pro Pico gibt es genau einen DS18B20; das Schema erzwingt genau einen Schlüssel in `m.ds18b20`. Seine ROM-ID steht in `boots.ds18b20_rom` (aus `info.ds18b20.rom`) statt in jeder Zeile. `processor` prüft, dass der Schlüssel dazu passt (**angepasst durch ADR 0003**).
+- Pro Pico gibt es genau einen DS18B20; das Schema erzwingt genau einen Schlüssel in `m.ds18b20`. Seine ROM-ID steht in `boots.ds18b20_rom` (aus `info.ds18b20.rom`) statt in jeder Zeile. `processor` prüft, dass der Schlüssel dazu passt (**angepasst durch ADR 0003**); **(angepasst durch ADR 0009)** nur bei bekannter ROM, sonst (Platzhalter-Boot) ungeprüft; eine Abweichung ist `error`/`mapping` (`ds18b20_rom_mismatch`).
 - 85.0 °C (Einschaltwert des DS18B20) wird unverändert gespeichert. Ihn als verdächtig zu markieren ist Sache der Auswertung.
 
 ### `tcs_captures`
@@ -284,7 +284,7 @@ Unique-Key wie alle Pico-Datensätze, zusätzlich `UNIQUE (cmd_id, device_id, so
 | Spalte | Typ | Inhalt |
 |---|---|---|
 | `device_id` | `text` PK, `CHECK` 16 Hex-Zeichen | |
-| `first_seen` | `timestamptz NOT NULL` | beim automatischen Anlegen gesetzt: `ts_received` der auslösenden Nachricht (**angepasst durch ADR 0003**, vorher `now()`) |
+| `first_seen` | `timestamptz NOT NULL` | beim automatischen Anlegen gesetzt: `ts_received` der auslösenden Nachricht (**angepasst durch ADR 0003**, vorher `now()`). **(angepasst durch ADR 0009)** Auch eine Notiz (`annotation`) zu einem unbekannten Pico legt ihn an; `first_seen` ist dann der Empfang der Notiz, kein Lebenszeichen |
 
 **(angepasst durch ADR 0003)** `hardware_rev` und `notes` stehen nicht mehr in `devices`, sondern in der von Hand gepflegten Tabelle `device_notes (device_id PK, hardware_rev, notes)` ohne FK, damit sie einen Neuaufbau überstehen ([ADR 0003, F1](0003-ingest-elt.md#f1-handgepflegte-daten-in-eigenen-tabellen)).
 
@@ -414,6 +414,7 @@ Lebenslauf einer Messreihe: Zustandswechsel **und** Meilensteine ohne Zustandswe
 |---|---|---|---|
 | Start-Datensatz legt die Messreihe an | `NULL` → `running` | `run_start` | `mqtt`/`sd` |
 | Start-Datensatz füllt einen Platzhalter auf | `running` → `running` | `run_start` | `mqtt`/`sd` |
+| Start-Datensatz füllt einen schon beendeten Platzhalter (Ende kam zuerst) (**angepasst durch ADR 0009**) | `finished` → `finished` | `run_start` | `mqtt`/`sd` |
 | Ende kommt | `running` → `finished` | `run_end` | `mqtt`/`sd` |
 | SD-Datei importiert (`sd_imported_at` gesetzt) | unverändert | `sd_import` | `sd` |
 

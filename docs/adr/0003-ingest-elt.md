@@ -213,7 +213,7 @@ Damit ist das Problem „`file_hash` ist `UNIQUE`, ein Import mit `failed` läss
 |---|---|---|
 | `landed` | SD-Importer | vollständig angelandet, Verarbeitung ausstehend |
 | `failed` | SD-Importer | Datei ließ sich nicht verarbeiten, keine Zeilen angelandet |
-| `complete` | `processor` | alle Zeilen verarbeitet, Ende-Datensatz der Messreihe vorhanden, letzte Zeile nicht abgeschnitten |
+| `complete` | `processor` | alle Zeilen verarbeitet, Ende-Datensatz der Messreihe vorhanden, letzte Zeile nicht abgeschnitten. **(angepasst durch ADR 0009)** Das Ende muss **in dieser Datei** stehen, für jede Messreihe der Datei |
 | `incomplete` | `processor` | alle Zeilen verarbeitet, aber kein Ende-Datensatz oder letzte Zeile abgeschnitten (`line_no = lines_total` mit `error_stage = json`) |
 
 | Entscheidung | Verworfen |
@@ -261,6 +261,8 @@ Erst danach startet die zweite Auswertung (`architecture.md` §4.5); sie sieht n
 2. `imports.status` von `complete`/`incomplete` auf `landed` zurücksetzen.
 
 Danach verarbeitet `processor` alle Nachrichten neu, und `evaluator` kopiert die Zeitkorrekturen wieder (F3).
+
+**(angepasst durch ADR 0009)** Befehl `uv run tools/dev.py rebuild-raw`: `processor` stoppen, `python -m pipeline.migrate.rebuild` als `migrator` (mit der Sperre des `processor`; Abbruch, solange er läuft), `processor` starten. Geleert wird mit `RESTART IDENTITY`, damit auch die `id`s von `run_events` und `device_status` gleich ausfallen. **Bekannte Lücke:** Wird eine Nachricht mit kleinerem `(ts_received, id)` live erst nach anderen committet (lange SD-Transaktion, Wiederholung des Ingestors nach einem DB-Ausfall), können Anker und `superseded` live anders ausfallen als im Neuaufbau ([ADR 0009](0009-processor.md), B2).
 
 **Ziel:** Ein Neuaufbau ergibt dieselben Tabellen wie der Live-Betrieb, abgesehen von Änderungen am Code von `processor`. Dafür darf nichts in den Projektionen von der Uhr zur Verarbeitungszeit oder von Handarbeit abhängen.
 
@@ -342,8 +344,8 @@ Vorrang in dieser Reihenfolge. Kommt das Ende später doch noch an, zeigt die Vi
 
 ## Offene Punkte
 
-- **`processor`:** Bündelung (Transaktion pro Nachricht oder Batch), Reihenfolge der Verarbeitung, Erkennung von `conflict` (Vergleich der geparsten Modelle statt des Payload-Texts), Indizes für die Suche nach der ersten Kopie (voraussichtlich partiell je Schlüsselform).
-- **Weitere Konsistenzregeln** in `raw_processing`, z. B. `(result = 'error') = (error_stage IS NOT NULL)` und `duplicate_of` genau bei `duplicate`/`conflict`.
+- ~~**`processor`:** Bündelung, Reihenfolge, Erkennung von `conflict`, Indizes für die Suche nach der ersten Kopie~~: festgelegt in [ADR 0009](0009-processor.md) (A, B, C1), umgesetzt nach [`plan-processor.md`](../plan-processor.md).
+- ~~**Weitere Konsistenzregeln** in `raw_processing`~~: CHECKs für Fehlerangaben und `duplicate_of` ([ADR 0009](0009-processor.md), C2); `duplicate_of_self` ist damit aus `processing_anomalies` entfallen.
 - **Auswertung:** Wie sie den „aktuellen Datenstand“ einer Messreihe feststellt, damit ein Neuaufbau oder ein spätes Ende eine erneute Auswertung auslöst (Entwurf der Ergebnis-DB).
 - **MQTT-Ingest:** Nebenläufigkeit, Bestätigung nach Commit, Broker-Konfiguration: festgelegt in [ADR 0006](0006-mqtt-ingest.md), Umsetzung nach [`plan-mqtt-ingest.md`](../plan-mqtt-ingest.md).
 - **SD-Importer:** Erkennung neuer Dateien (watchdog-Events oder Polling, wann ist eine Datei fertig kopiert), Reihenfolge von Archiv, DB-Transaktion und Löschen aus der Inbox.

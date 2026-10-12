@@ -205,6 +205,8 @@ Der Ingest folgt ELT ([ADR 0003](adr/0003-ingest-elt.md)): Die Ingest-Dienste si
 
 **Verarbeitung** (`processor`, `src/pipeline/processing/`)
 
+- **Aufbau** ([ADR 0009](adr/0009-processor.md), umgesetzt nach [`plan-processor.md`](plan-processor.md)): Batches bis 1000 Nachrichten in einer Transaktion, Logik im Speicher, `COPY` direkt in die Zieltabellen; lehnt die DB einen Batch ab, wird halbiert, bis die Nachricht gefunden ist (`error`/`db`). Abgeholt wird im Sekundentakt über ein Fenster von 10 min, dazu volle Durchläufe beim Start, nach jedem Neuverbinden und stündlich, sortiert nach `(ts_received, id)`. Nur eine Instanz (Advisory-Lock; eine zweite wartet). Kopien erkennt er über eine Suche in `raw_processing`, bevor er schreibt.
+
 - Holt Nachrichten aus `raw_messages`, die noch keine Zeile in `raw_processing` haben, und schreibt für jede die Datentabellen und ihre Stand-Zeile in derselben Transaktion: `result`, ggf. `error_stage`/`error_code`/`error`, den Schlüssel des Datensatzes und bei Duplikaten `duplicate_of`.
 - Ein Parser und Validator (`datenspec`) für beide Wege; `source` und `ts_received` kommen aus `raw_messages`.
 - Legt unbekannte Picos beim ersten Kontakt in `devices` an, unbekannte Boots als Platzhalter in `boots`, bis `info` eintrifft. Das Ziel eines Befehls ergibt sich aus dem Topic (`thesis/all/cmd` → alle).
@@ -419,6 +421,7 @@ Der gesamte Stack läuft mit Docker Compose:
 | `migrate` | `migrate` im Container ausführen |
 | `down` | alle Container stoppen und entfernen, Volumes bleiben |
 | `reset-raw-db` | `db-raw` samt Volume löschen, neu starten, migrieren; mit Rückfrage (`--yes` ohne) |
+| `rebuild-raw` | Neuaufbau (**ADR 0009**): `processor` stoppen, alle seine Tabellen als `migrator` leeren (`raw_messages` bleibt), `processor` starten; mit Rückfrage (`--yes` ohne) |
 | `check` | `ruff check`, `ruff format --check`, `ty check`, `pytest` |
 | `backup`, `restore` | Platzhalter, noch nicht umgesetzt |
 
@@ -475,6 +478,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 - Offene Punkte des Loggings: siehe [ADR 0004](adr/0004-logging.md#offene-punkte)
 - Offene Punkte der Metriken: siehe [ADR 0005](adr/0005-metriken.md#offene-punkte)
 - MQTT-Ingest: [ADR 0006](adr/0006-mqtt-ingest.md), Umsetzung nach [Plan](plan-mqtt-ingest.md)
+- Verarbeitung: [ADR 0009](adr/0009-processor.md#offene-punkte), Umsetzung nach [Plan](plan-processor.md)
 - Zugriffsschutz des Brokers: siehe [ADR 0007](adr/0007-mqtt-zugriff.md#offene-punkte)
 - Datenbankschema der Ergebnis-DB ausarbeiten, inkl. Umrechnung der TCS3448-Rohcounts
 - Rollen der Ergebnis-DB festlegen; bis dahin melden sich Dienste und Grafana dort als Superuser an

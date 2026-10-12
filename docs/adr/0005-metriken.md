@@ -140,12 +140,14 @@ Prometheus setzt selbst `job` und `instance` (z. B. `processor:8000`). Die Stand
 | Metrik | Typ | Labels | Zweck |
 |---|---|---|---|
 | `pipeline_processing_messages_total` | Counter | `kind`, `source`, `result`, `error_stage` (leer ohne Fehler) | Durchsatz und Fehler |
-| `pipeline_processing_duration_seconds` | Histogram | `kind` | pro Nachricht (bei Bündelung evtl. pro Batch, ADR 0003 offen) |
+| `pipeline_processing_batch_duration_seconds` (**angepasst durch ADR 0009**, ersetzt `pipeline_processing_duration_seconds{kind}`) | Histogram | – | Verarbeiten und Schreiben eines Batches, inkl. Halbieren |
+| `pipeline_processing_batch_messages` (**ADR 0009**) | Histogram | – | Nachrichten pro Batch |
 | `pipeline_processing_lag_seconds` | Histogram | `source` | `processed_at − ts_received` |
 | `pipeline_processing_backlog_messages` | Gauge | `source` | unverarbeitete Nachrichten (A4) |
 | `pipeline_processing_backlog_oldest_seconds` | Gauge | `source` | Alter der ältesten unverarbeiteten Nachricht (A4) |
 | `pipeline_processing_halted` | Gauge 0/1 | – | angehalten nach einem Trigger-Fehler; läuft der Prozess dabei weiter, steht `up` auf 1, und nur dieser Gauge zeigt den Zustand |
 | `pipeline_sd_imports_completed_total` | Counter | `status` (`complete`, `incomplete`) | Abschluss von SD-Importen |
+| `pipeline_processing_rebuild_active` (**ADR 0009**) | Gauge 0/1 | – | Durchlauf nach einem Neuaufbau läuft; Verzugs- und Fehler-Alarme schweigen |
 
 ### B5. `evaluator`
 
@@ -186,6 +188,10 @@ Panels zu Diensten, die es noch nicht gibt, bleiben leer.
 | Verzug SD (Prometheus) | `pipeline_processing_backlog_oldest_seconds{source="sd"}` | > 1800 s | 1 min |
 | Fehler in einem Pipeline-Dienst | `increase(pipeline_log_messages_total{level=~"ERROR\|CRITICAL"}[5m])` je `instance` | > 0 | sofort |
 | Verarbeitung angehalten | `pipeline_processing_halted` | > 0 | sofort |
+| Fehler in der Verarbeitung (MQTT) (**ADR 0009**) | `increase(pipeline_processing_messages_total{result=~"error\|conflict", source="mqtt"}[5m])` | > 0 | sofort |
+| Neuaufbau ohne Fortschritt (**ADR 0009**) | `pipeline_processing_rebuild_active == 1` und kein Zuwachs von `pipeline_processing_messages_total` in 5 min | > 0 | 5 min |
+
+**(angepasst durch ADR 0009)** Während eines Neuaufbaus (`pipeline_processing_rebuild_active` = 1) schweigen die vier Verzugs-Regeln und „Fehler in der Verarbeitung“: die Prometheus-Regeln über `unless on() (max(pipeline_processing_rebuild_active) == 1)`, die SQL-Regeln über eine zweite Abfrage `max(pipeline_processing_rebuild_active) or vector(0)` und den Ausdruck `$A * (1 - $B)`. Fehlt der Gauge (processor steht), zählt er als 0, und die Alarme greifen. Ein `$A` in Ausdrücken übernimmt Grafana 13 beim Provisioning unverändert (geprüft).
 | Ingestor nicht erreichbar (**ADR 0006**) | `up{job="pipeline", instance="ingestor:8000"}` | == 0 | 2 min |
 | Ingestor ohne Broker (**ADR 0006**) | `pipeline_mqtt_connected` | == 0 | 2 min |
 | Ingestor bestätigt nicht (**ADR 0006**) | `pipeline_mqtt_unacked_oldest_seconds` | > 60 s | 1 min |
@@ -201,7 +207,7 @@ Panels zu Diensten, die es noch nicht gibt, bleiben leer.
 ## Offene Punkte
 
 - **Startwerte der Verzugs-Schwellen** (2 min / 30 min) prüfen, sobald `processor` läuft.
-- **Intervall**, in dem `processor` die View für die Gauges abfragt.
+- ~~**Intervall**, in dem `processor` die View für die Gauges abfragt~~: Die Gauges kommen aus der eigenen Abholung, nach jeder Runde (ADR 0009, F).
 - **Alarm auf `up == 0`** (Dienst nicht erreichbar) für die übrigen Dienste ist nicht festgelegt; er würde heute dauernd auslösen, weil die Dienste noch fehlen. Für den Ingestor festgelegt in C2 (ADR 0006).
 - **Kontaktpunkt** für Benachrichtigungen (E-Mail o. ä.).
 - **Umsetzung in den Diensten:** Metriken aus B2–B5, Aufruf von `start_metrics_server(METRICS_PORT)`, `DbOutage` in den Verbindungsschleifen.

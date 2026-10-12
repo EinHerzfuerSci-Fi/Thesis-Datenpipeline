@@ -1,7 +1,7 @@
 # Plan: Verarbeitung (`processor`)
 
 Stand: 2026-10-06
-Status: alle Fragen entschieden (2026-10-06), siehe [Abschnitt 2](#2-entscheidungen-2026-10-06) und [Abschnitt 13](#13-offene-fragen); Schritte 1–11 umgesetzt
+Status: alle Fragen entschieden (2026-10-06), siehe [Abschnitt 2](#2-entscheidungen-2026-10-06) und [Abschnitt 13](#13-offene-fragen); Schritte 1–12 umgesetzt
 Basis: [ADR 0002](adr/0002-rohdaten-db-spalten.md) (Spalten, Schlüssel, Zeit), [ADR 0003](adr/0003-ingest-elt.md) (ELT, `raw_processing`, SD-Abschluss, Neuaufbau), [ADR 0004](adr/0004-logging.md) (A2, D2), [ADR 0005](adr/0005-metriken.md) (A4, B4, C2), [ADR 0006](adr/0006-mqtt-ingest.md) (I7, I8, M2), [`plan-mqtt-ingest.md`](plan-mqtt-ingest.md) (8.5), [`plan-simulator.md`](plan-simulator.md) (Schritt 3), `datenspec` v0.3.0
 
 ## 1. Ziel
@@ -402,7 +402,7 @@ Jeder Schritt endet mit grünen Tests und `uv run tools/dev.py check`.
 | 9 | `metrics.py`, Logging, Alarm P17, Bedingung für den Neuaufbau an den Verzugs-Regeln und P17, Regel „Neuaufbau ohne Fortschritt“ (8.3), Dashboard (O2) | Metriken im Endpunkt, Regeln in Grafana geladen; Alarme schweigen bei `rebuild_active` = 1 und greifen, wenn der Gauge fehlt; ✅ 2026-10-11 (alle Regeln in einem Grafana-13-Container geladen geprüft; SQL-Verzug über Ausdruck `$A * (1 - $B)`, `B` = `max(pipeline_processing_rebuild_active) or vector(0)`) |
 | 10 | `migrate/rebuild.py`, `tools/dev.py rebuild-raw` | Integration: Neuaufbau; ✅ 2026-10-11 (`tests/integration/test_processing_rebuild.py`: dieselben Tabellen nach dem Neuaufbau, Abbruch bei gehaltener Sperre, Tabellenliste gegen die Rechte) |
 | 11 | Szenarien mit Störungen aus Schritt 1, `assert_db_matches_manifest` (Simulator-Plan Schritt 4) | Integration: alle Szenarien; ✅ 2026-10-11 (`tests/integration/test_processing_e2e.py`, alle 12 Szenarien über Mosquitto → Ingestor → processor, danach Neustart des Ingestors mit erneut zugestellten Retained-Nachrichten; `tests/integration/manifest_check.py`) |
-| 12 | Doku: ADR 0009 (O7), Anpassungen ADR 0002/0003/0005, architecture.md, README (Dienst starten, Neuaufbau) | Review |
+| 12 | Doku: ADR 0009 (O7), Anpassungen ADR 0002/0003/0005, architecture.md, README (Dienst starten, Neuaufbau) | Review; ✅ 2026-10-11 (ADR 0009; Hinweise in ADR 0002, 0003, 0005, 0006; architecture.md §4.4, §8, §10; README) |
 | 13 | Messung: Rückstau (`soak_1h --pace instant`, ~105.000 Nachrichten), Neuaufbau, Dauer der Abfragen (Fenster, Durchlauf, `processing_backlog`); Startwerte der Verzugs-Schwellen prüfen (ADR 0005, offen) | Ergebnisse im Plan bzw. ADR 0009 |
 
 ## 15. Annahmen, die vor dem Betrieb geprüft werden
