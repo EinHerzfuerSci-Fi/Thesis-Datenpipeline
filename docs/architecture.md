@@ -420,7 +420,7 @@ Der gesamte Stack läuft mit Docker Compose:
 | `down` | alle Container stoppen und entfernen, Volumes bleiben |
 | `reset-raw-db` | `db-raw` samt Volume löschen, neu starten, migrieren; mit Rückfrage (`--yes` ohne) |
 | `check` | `ruff check`, `ruff format --check`, `ty check`, `pytest` |
-| `backup`, `restore` | Platzhalter, noch nicht umgesetzt |
+| `backup`, `restore` | Platzhalter, noch nicht umgesetzt; die Datensicherung läuft über borgmatic ([ADR 0008](adr/0008-backup.md)), ob die Befehle dafür gebraucht werden, ist offen |
 
 Verworfen: `make` (unter Windows nicht vorhanden, Shell-Befehle), `just` (Befehle je System doppelt), poethepoet (zusätzliche Abhängigkeit, Logik trotzdem in Python), getrennte `.sh`/`.ps1`-Skripte. `.gitattributes` erzwingt LF-Zeilenenden, damit Dateien fürs Linux-Image unter Windows nicht mit CRLF ausgecheckt werden.
 
