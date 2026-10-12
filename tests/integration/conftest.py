@@ -71,12 +71,12 @@ def raw_db_session() -> Iterator[RawDb]:
 
 
 # Originale und alle Tabellen, die der processor schreibt, dazu clock_corrections (FK auf
-# boots).
+# boots); Identity-Spalten wieder ab 1 wie in einer frischen DB.
 TRUNCATE_ALL = (
     "TRUNCATE raw_messages, imports, ingest_events, raw_processing, measurements, "
     "tcs_captures, telemetry, alerts, errors, logs, command_acks, commands, "
     "device_status, annotations, run_events, run_tags, runs, sessions, boots, devices, "
-    "clock_corrections"
+    "clock_corrections RESTART IDENTITY"
 )
 
 

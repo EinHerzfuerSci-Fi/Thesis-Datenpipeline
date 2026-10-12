@@ -1,7 +1,7 @@
 # Plan: Pico-Simulator für Tests der Pipeline
 
 Stand: 2026-10-06 (§4–§7 und Schritt 3 für den `processor` ergänzt, siehe [`plan-processor.md`](plan-processor.md))
-Status: Schritte 0–3 umgesetzt (ohne SD-Karte), siehe [Abschnitt 10](#10-umsetzung-in-schritten)
+Status: Schritte 0–4 umgesetzt (ohne SD-Karte), siehe [Abschnitt 10](#10-umsetzung-in-schritten)
 Basis: `datenspec` v0.3.0, JSON-Kopie in [`schemas/v3/`](../schemas/v3/) (Nachrichten tragen `v` = 2), Ingest nach [ADR 0003](adr/0003-ingest-elt.md)
 
 ## 1. Ziel
@@ -266,7 +266,7 @@ Ein Test besteht dann im Kern aus `manifest = simulate("mqtt_outage")` und `asse
 | 1 | Uhr, Flash, Sensoren, Datensätze, Bus im Prozess, Tests aus 8.1 | ✅ |
 | 2 | MQTT mit eigenem Client pro Pico und Laptop, Last Will, Befehle (3.3), `laptop.py`, `picosim run` und `picosim listen` | ✅ |
 | 3 | `faults.py` für den MQTT-Weg (Umfang in §6), Szenarien `mqtt_outage`, `duplicates_and_conflicts`, `garbage`, `mapping_rules`; Manifest mit erwarteten Ergebnissen; Voraussetzung für `plan-processor.md` | ✅ 2026-10-06 |
-| 4 | pytest-Fixtures für DB und Pipeline-Dienste, `assert_db_matches_manifest` | sobald Ingestor und `processor` stehen |
+| 4 | pytest-Fixtures für DB und Pipeline-Dienste, `assert_db_matches_manifest` | ✅ 2026-10-11 (`tests/integration/manifest_check.py`, `services.py`, `test_processing_e2e.py`) |
 | 5 | SD-Ausgabe, Golden Files, SD-Szenarien | nach der Firmware |
 
 ## 11. Bedienung
