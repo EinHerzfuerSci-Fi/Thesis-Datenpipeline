@@ -2,7 +2,8 @@
 (docs/plan-processor.md 4.1, 6.1, 6.3).
 
 Eine Runde holt einen Batch (Fenster bzw. Durchlauf), verarbeitet und schreibt ihn. War
-er voll, folgt sofort die nächste Runde, sonst wartet der Dienst ``poll_s``.
+er voll, folgt sofort die nächste Runde; sonst schließt der Dienst fertige SD-Importe ab
+(``imports``) und wartet ``poll_s``.
 
 Fehler:
 
@@ -39,6 +40,7 @@ from pipeline.common.config.pipeline import (
 from pipeline.common.log import Outage, exception_type_name
 from pipeline.processing.batch import DbStore, Halted, run_batch
 from pipeline.processing.fetch import SWEEP_START, Cursor, fetch_after, fetch_window
+from pipeline.processing.imports import ImportCloser
 from pipeline.processing.lock import try_lock
 from pipeline.processing.state import Cache
 
@@ -84,6 +86,7 @@ class ProcessorService:
 
         self.cache = Cache()
         self.halted = False
+        self.imports = ImportCloser()
         self._conn: psycopg.Connection | None = None
         self._cursor: Cursor | None = None
         """Gesetzt, solange ein Durchlauf läuft."""
@@ -153,7 +156,11 @@ class ProcessorService:
                 self._cursor = Cursor.after(raws[-1])
             if len(raws) < self._max_batch:
                 self._end_sweep()
-        return len(raws) == self._max_batch
+        full = len(raws) == self._max_batch
+        if not full:
+            # Rückstau abgebaut: fertige SD-Importe abschließen (P10).
+            self.imports.run(conn)
+        return full
 
     # Durchlauf
 
