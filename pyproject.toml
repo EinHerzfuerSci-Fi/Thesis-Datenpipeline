@@ -34,7 +34,8 @@ module-name = "pipeline"
 members = ["simulator"]
 
 [tool.uv.sources]
-datenspec = { git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec", tag = "v0.3.0" }
+# Spec-Repo als Submodul; der Stand ist der Commit des Submoduls, nicht ein Tag.
+datenspec = { path = "external/Thesis-Datenspec", editable = true }
 picosim = { workspace = true }
 
 [dependency-groups]
@@ -66,6 +67,8 @@ default-groups = ["dev", "notebooks"]
 line-length = 90
 target-version = "py314"
 src = ["src", "simulator/src"]
+# Submodul des Spec-Repos: dort gelten dessen eigene Regeln.
+extend-exclude = ["external"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "S", "B", "RUF", "UP", "PTH", "C4", "TRY", "SIM", "PLR2004", "PLE", "PLW", "FA", "DTZ", "PERF", "FURB", "PIE", "ISC", "RET", "NPY", "PD", "G"]
@@ -98,7 +101,7 @@ root = ["src", "simulator/src", "tests/unit", "tests/integration"]
 
 [tool.ty.src]
 # benchmarks/ läuft in einer eigenen Umgebung (uv run --no-project, siehe dessen README).
-exclude = ["data", "benchmarks"]
+exclude = ["data", "benchmarks", "external"]
 
 [tool.ty.rules]
 # Untypisierte Drittbibliotheken (paho-mqtt, testcontainers, jupyter) lösen

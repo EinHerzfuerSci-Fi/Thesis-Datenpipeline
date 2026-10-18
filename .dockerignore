@@ -1,4 +1,5 @@
-# Ins Image gehören pyproject.toml, uv.lock, README.md, src/ und db/ (SQL-Migrationen).
+# Ins Image gehören pyproject.toml, uv.lock, README.md, src/ und db/ (SQL-Migrationen);
+# external/Thesis-Datenspec (datenspec) wird beim Bauen nur eingebunden.
 .git
 .venv
 .env

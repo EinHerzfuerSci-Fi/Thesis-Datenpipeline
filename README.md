@@ -25,15 +25,19 @@ Wo sich die Shells unterscheiden, stehen beide Varianten da. Details zur Archite
   auch OrbStack)
 - [uv](https://docs.astral.sh/uv/); Python 3.14 holt uv bei Bedarf selbst
 - git
-- Zugriff auf das private Repo `EinHerzfuerSci-Fi/Thesis-Datenspec` (Paket `datenspec`):
-  - für `uv sync` über die normalen git-Zugangsdaten (Schlüsselbund, Git Credential
-    Manager o. ä.),
-  - für das Image als `GITHUB_TOKEN` (siehe unten); bei einem fine-grained Token reicht
-    „Contents: Read-only“ für dieses Repo.
+- Zugriff auf das private Repo `EinHerzfuerSci-Fi/Thesis-Datenspec` (Paket `datenspec`)
+  über die normalen git-Zugangsdaten (Schlüsselbund, Git Credential Manager o. ä.); es ist
+  als Submodul unter `external/Thesis-Datenspec` eingebunden.
 
 ### Einmalig
 
-1. Abhängigkeiten installieren (legt `.venv` an):
+1. Submodul holen (entfällt bei `git clone --recurse-submodules`):
+
+   ```bash
+   git submodule update --init
+   ```
+
+   Abhängigkeiten installieren (legt `.venv` an; `datenspec` kommt aus dem Submodul):
 
    ```bash
    uv sync
@@ -60,23 +64,7 @@ Wo sich die Shells unterscheiden, stehen beide Varianten da. Details zur Archite
 
 ### Image bauen
 
-Den Token nur für die Sitzung setzen, verdeckt eingeben, nicht in Dateien speichern:
-
-```bash
-read -rs GITHUB_TOKEN && export GITHUB_TOKEN
-```
-
-```powershell
-$env:GITHUB_TOKEN = Read-Host -MaskInput
-```
-
-`-MaskInput` gibt es ab PowerShell 7. In Windows PowerShell 5.1:
-
-```powershell
-$env:GITHUB_TOKEN = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString)).Password
-```
-
-Dann in **derselben** Sitzung bauen:
+`datenspec` wird aus dem Submodul ins Image gebaut; ein Token ist nicht nötig.
 
 ```bash
 uv run tools/dev.py build
@@ -195,7 +183,7 @@ warnen dann im Log, dass jedes Gerät im Netz alles darf.
 
 | Befehl | macht |
 |---|---|
-| `uv run tools/dev.py build` | Image bauen (braucht `GITHUB_TOKEN`) |
+| `uv run tools/dev.py build` | Image bauen (mit `datenspec` aus dem Submodul) |
 | `uv run tools/dev.py up` | Passwortdatei des Brokers erzeugen, Infrastruktur starten und warten, bis sie bereit ist |
 | `uv run tools/dev.py mqtt-users` | Benutzer des Brokers aus `.env` übernehmen, Broker neu starten |
 | `uv run tools/dev.py migrate` | Migrationen der Rohdaten-DB anwenden |

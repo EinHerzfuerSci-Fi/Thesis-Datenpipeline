@@ -2,7 +2,7 @@
 
 Aufruf aus dem Repo: ``uv run tools/dev.py <befehl>``, Übersicht mit ``--help``.
 Die Befehle rufen ``docker compose`` bzw. die Prüfwerkzeuge auf und geben jeden Aufruf
-vorher aus; Geheimnisse (``GITHUB_TOKEN``) gehen nur über die Umgebung an Docker.
+vorher aus.
 """
 
 import os
@@ -45,13 +45,10 @@ def python_module(*args: str) -> None:
 
 @app.command()
 def build() -> None:
-    """Image bauen; braucht GITHUB_TOKEN (Lesezugriff auf das Repo von datenspec)."""
-    if not os.environ.get("GITHUB_TOKEN"):
+    """Image bauen; datenspec kommt aus dem Submodul external/Thesis-Datenspec."""
+    if not (ROOT / "external" / "Thesis-Datenspec" / "pyproject.toml").exists():
         typer.echo(
-            "GITHUB_TOKEN fehlt: Token mit Lesezugriff auf "
-            "EinHerzfuerSci-Fi/Thesis-Datenspec setzen, z. B.\n"
-            "  PowerShell 7: $env:GITHUB_TOKEN = Read-Host -MaskInput\n"
-            "  zsh/bash:     read -rs GITHUB_TOKEN && export GITHUB_TOKEN",
+            "Submodul external/Thesis-Datenspec fehlt: git submodule update --init",
             err=True,
         )
         raise typer.Exit(1)

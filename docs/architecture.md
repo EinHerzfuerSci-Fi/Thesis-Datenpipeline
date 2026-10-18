@@ -11,7 +11,7 @@ Mehrere Raspberry Pi Picos erfassen Messdaten, Logs und Telemetrie. Jeder Pico l
 
 Die Pipeline nimmt beide Wege an, speichert die Rohdaten unverändert und getrennt nach Quelle, wertet abgeschlossene Messreihen aus und legt die Ergebnisse in einer eigenen Datenbank ab. Grafana zeigt die Telemetrie der Picos und der Pipeline sowie erste Auswertungen.
 
-Die Pico-Firmware ist nicht Teil dieses Repos. Die Schnittstelle zur Firmware ist das Nachrichtenschema in [`schemas/`](../schemas/).
+Die Pico-Firmware ist nicht Teil dieses Repos. Die Schnittstelle zur Firmware ist das Nachrichtenschema aus dem Spec-Repo, eingebunden als Submodul [`external/Thesis-Datenspec`](../external/Thesis-Datenspec/).
 
 ### Randbedingungen
 
@@ -59,7 +59,7 @@ flowchart LR
 
 ## 3. Datenmodell der Nachrichten
 
-Die verbindliche Definition sind die Pydantic-Modelle im Paket `datenspec` aus dem Schema-Repo (gepinnt auf v0.3.0); [`schemas/v3/`](../schemas/v3/) ist die daraus erzeugte JSON-Kopie. Der Ordnername folgt dem Stand der Spec, die Nachrichten tragen weiter Schema-Version `v` = 2 (v0.3.0 hat `v2` direkt geändert, weil es noch keine Daten gab). Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
+Die verbindliche Definition sind die Pydantic-Modelle im Paket `datenspec` aus dem Schema-Repo, eingebunden als Submodul `external/Thesis-Datenspec` (Pfadquelle in `pyproject.toml`; der Stand ist der Commit des Submoduls, derzeit v0.3.0). Die daraus erzeugten JSON-Schemas liegen dort unter [`schemas/`](../external/Thesis-Datenspec/schemas/). Die Nachrichten tragen weiter Schema-Version `v` = 2 (v0.3.0 hat `v2` direkt geändert, weil es noch keine Daten gab). Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
 
 ### Header jedes Pico-Datensatzes
 
@@ -415,7 +415,7 @@ Der gesamte Stack läuft mit Docker Compose:
 
 | Befehl | macht |
 |---|---|
-| `build` | Image bauen; braucht `GITHUB_TOKEN` in der Umgebung (sonst Abbruch mit Hinweis), setzt `GIT_COMMIT` aus `git describe --always --dirty` (Bauen mit offenen Änderungen erlaubt, Version trägt dann `-dirty`) |
+| `build` | Image bauen; braucht das Submodul `external/Thesis-Datenspec` (sonst Abbruch mit Hinweis), setzt `GIT_COMMIT` aus `git describe --always --dirty` (Bauen mit offenen Änderungen erlaubt, Version trägt dann `-dirty`) |
 | `up` | Passwortdatei des Brokers aus `.env` erzeugen (außer bei `MQTT_AUTH=off`), Infrastruktur starten (DBs, Broker, Grafana, Prometheus) und auf `healthy` warten |
 | `mqtt-users` | Benutzer des Brokers aus `.env` übernehmen (`data/mqtt/passwd`), laufenden Broker neu starten ([ADR 0007](adr/0007-mqtt-zugriff.md)) |
 | `migrate` | `migrate` im Container ausführen |
@@ -452,7 +452,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 
 ```
 ├── docs/                    Architektur, ADRs, Diagramme
-├── schemas/v3/             JSON-Kopie des Nachrichtenschemas (Vertrag Pico ↔ Pipeline, v = 2), erzeugt im Schema-Repo
+├── external/Thesis-Datenspec/  Submodul: Spec-Repo (Paket datenspec, JSON-Schemas, Beispiele; Vertrag Pico ↔ Pipeline)
 ├── src/pipeline/
 │   ├── common/              Modelle, DB-Zugriff (db.py), Konfiguration (config/), Logging (log.py), Metriken
 │   ├── migrate/             Migrationsskript (Bootstrap + SQL-Migrationen)

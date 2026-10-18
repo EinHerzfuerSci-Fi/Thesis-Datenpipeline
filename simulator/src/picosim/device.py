@@ -33,7 +33,7 @@ from picosim.sensors import LED_IDS, LED_PEAK_NM, Environment, SensorConfig, Sen
 log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
-"""Wert von ``v``: Spec v0.3.0 (``schemas/v3/``) hat ``v2`` direkt geändert."""
+"""Wert von ``v``: Spec v0.3.0 hat ``v2`` direkt geändert, ``v`` bleibt 2."""
 
 
 @dataclass(frozen=True)

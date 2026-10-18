@@ -1,4 +1,4 @@
-"""Gemeinsame Fixtures: Szenarien im Prozess ausführen, Nachrichten gegen schemas/v3/ prüfen."""
+"""Gemeinsame Fixtures: Szenarien im Prozess ausführen, Nachrichten gegen die Spec prüfen."""
 
 import copy
 import json
@@ -17,7 +17,10 @@ from picosim.manifest import Manifest
 from picosim.scenarios import SCENARIOS
 from picosim.world import MqttOptions, run_scenario
 
-SCHEMA_DIR = Path(__file__).resolve().parents[2] / "schemas" / "v3"
+# JSON-Schemas aus dem Submodul des Spec-Repos.
+SCHEMA_DIR = (
+    Path(__file__).resolve().parents[2] / "external" / "Thesis-Datenspec" / "schemas"
+)
 # Fester Start, damit Läufe byte-gleich sind: 2026-10-01 00:00:00 UTC.
 START = 1_790_812_800.0
 # Ohne soak_1h: 105.000 data-Nachrichten sind für jeden Testlauf zu viel.

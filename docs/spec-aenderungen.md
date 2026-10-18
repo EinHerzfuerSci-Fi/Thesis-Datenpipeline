@@ -1,6 +1,6 @@
 # Offene Änderungen am Nachrichtenschema
 
-Sammelliste der Änderungen, die die Datenpipeline am Nachrichtenschema (Spec) braucht. Das Schema wird in einem separaten Repo aus Pydantic-Modellen erzeugt (Paket `datenspec`); `schemas/v3/` in diesem Repo ist nur die generierte JSON-Kopie. Die Liste wird während des DB-Aufbaus ergänzt und danach gesammelt im Schema-Repo umgesetzt.
+Sammelliste der Änderungen, die die Datenpipeline am Nachrichtenschema (Spec) braucht. Das Schema wird in einem separaten Repo aus Pydantic-Modellen erzeugt (Paket `datenspec`), hier eingebunden als Submodul `external/Thesis-Datenspec`. Die Liste wird während des DB-Aufbaus ergänzt und danach gesammelt im Schema-Repo umgesetzt.
 
 Stand: 2026-09-30, Basis: `datenspec` v0.3.0, Schema `v2`
 
@@ -28,4 +28,4 @@ Nicht umgesetzt, weil verworfen: **B** (`info.leds[].pin` entfernen). Die Pins b
 
 ## Umsetzung im Schema-Repo
 
-Beim Umsetzen: Modelle ändern, JSON-Schemas und Topics neu erzeugen, Tests mit gültigen und ungültigen Beispielnachrichten ergänzen, neuen Tag setzen, danach den Pin in `pyproject.toml` heben (`uv lock`) und `schemas/` in dieses Repo kopieren. Anschließend ADR 0002 und `docs/architecture.md` anpassen und diese Liste leeren.
+Beim Umsetzen: Modelle ändern, JSON-Schemas und Topics neu erzeugen, Tests mit gültigen und ungültigen Beispielnachrichten ergänzen, neuen Tag setzen, danach in diesem Repo das Submodul auf den neuen Stand setzen (`git -C external/Thesis-Datenspec checkout <tag>`, dann `uv lock`) und den Submodul-Stand mitcommitten. Anschließend ADR 0002 und `docs/architecture.md` anpassen und diese Liste leeren.

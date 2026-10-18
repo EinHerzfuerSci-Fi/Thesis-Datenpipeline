@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -435,9 +435,19 @@ wheels = [
 [[package]]
 name = "datenspec"
 version = "0.3.0"
-source = { git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec?tag=v0.3.0#1caa978a130e05bfbd2167e88e62f34870616f0a" }
+source = { editable = "external/Thesis-Datenspec" }
 dependencies = [
     { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.11,<3" }]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "jsonschema", specifier = ">=4.23" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]
@@ -2192,6 +2202,7 @@ wheels = [
 name = "thesis-datenpipeline"
 version = "0.1.0"
 source = { editable = "." }
+default-groups = ["dev", "notebooks"]
 dependencies = [
     { name = "datenspec" },
     { name = "numpy" },
@@ -2228,7 +2239,7 @@ notebooks = [
 
 [package.metadata]
 requires-dist = [
-    { name = "datenspec", git = "https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec?tag=v0.3.0" },
+    { name = "datenspec", editable = "external/Thesis-Datenspec" },
     { name = "numpy", specifier = ">=2.5.3" },
     { name = "paho-mqtt", specifier = ">=2.1.0" },
     { name = "pandas", specifier = ">=3.0.6" },

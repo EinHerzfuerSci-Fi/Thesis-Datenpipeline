@@ -1,0 +1,3 @@
+[submodule "external/Thesis-Datenspec"]
+	path = external/Thesis-Datenspec
+	url = https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec

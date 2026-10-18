@@ -2,7 +2,7 @@
 
 Stand: 2026-10-06 (§4–§7 und Schritt 3 für den `processor` ergänzt, siehe [`plan-processor.md`](plan-processor.md))
 Status: Schritte 0–4 umgesetzt (ohne SD-Karte), siehe [Abschnitt 10](#10-umsetzung-in-schritten)
-Basis: `datenspec` v0.3.0, JSON-Kopie in [`schemas/v3/`](../schemas/v3/) (Nachrichten tragen `v` = 2), Ingest nach [ADR 0003](adr/0003-ingest-elt.md)
+Basis: `datenspec` v0.3.0, JSON-Schemas in [`external/Thesis-Datenspec/schemas/`](../external/Thesis-Datenspec/schemas/) (Nachrichten tragen `v` = 2), Ingest nach [ADR 0003](adr/0003-ingest-elt.md)
 
 ## 1. Ziel
 
@@ -10,7 +10,7 @@ Der Simulator ersetzt beliebig viele Raspberry Pi Picos, damit sich MQTT-Ingesto
 
 | Anforderung | Begründung |
 |---|---|
-| **Spec-treu**: jede Nachricht wird gegen `schemas/v3/` geprüft (streng: unbekannte Schlüssel sind Fehler) | Der Simulator testet die Pipeline, nicht seine eigene Lesart des Schemas |
+| **Spec-treu**: jede Nachricht wird gegen `external/Thesis-Datenspec/schemas/` geprüft (streng: unbekannte Schlüssel sind Fehler) | Der Simulator testet die Pipeline, nicht seine eigene Lesart des Schemas |
 | **Beide Wege**: MQTT live und SD-Karte als JSONL | Abgleich MQTT ↔ SD ist Kern der Auswertung. **SD folgt erst, wenn die Firmware das Dateiformat festlegt.** |
 | **Deterministisch**: gleicher Seed → byte-gleiche Ausgabe | reproduzierbare Tests, Golden Files |
 | **Bekannte Wahrheit**: der Simulator protokolliert, was er erzeugt und welche Fehler er eingebaut hat (Manifest) | Orakel für Integrationstests; wahre Uhr-Offsets erlauben, die Zeitkorrektur der Auswertung zu bewerten |
@@ -29,7 +29,7 @@ Nicht-Ziel: MicroPython-Firmware emulieren. Der Simulator ist normales CPython u
 | `src/pipeline/simulator/` | Kein Workspace nötig. Testcode im Produktiv-Image; Versuchung, Code der Pipeline (Parser, Mapping) mitzubenutzen, wodurch der Simulator Fehler der Pipeline nicht mehr findet. |
 | lose Skripte unter `simulator/` | Am wenigsten Aufwand. Nicht importierbar aus `tests/`, kein CLI, kein Typcheck. |
 
-**Regel:** `picosim` importiert weder aus `pipeline` noch aus `datenspec`. Er baut die Nachrichten selbst; die Tests prüfen sie gegen `schemas/v3/` (`jsonschema`) und die Topics gegen `datenspec.topics`, sobald `datenspec` installiert ist.
+**Regel:** `picosim` importiert weder aus `pipeline` noch aus `datenspec`. Er baut die Nachrichten selbst; die Tests prüfen sie gegen `external/Thesis-Datenspec/schemas/` (`jsonschema`) und die Topics gegen `datenspec.topics`, sobald `datenspec` installiert ist.
 
 Das Docker-Image enthält `picosim` nicht. uv braucht für `uv sync --locked` aber die `pyproject.toml` jedes Workspace-Mitglieds; deshalb kopiert das Dockerfile `simulator/pyproject.toml` mit, `.dockerignore` lässt nur diese Datei aus `simulator/` durch.
 
@@ -195,7 +195,7 @@ Ein Hilfsmodul unter `tests/` (`assert_db_matches_manifest`) vergleicht Manifest
 
 ### 8.1 Tests des Simulators selbst (`simulator/tests/`) ✅
 
-- Jede erzeugte Nachricht validiert gegen die JSON-Schemas in `schemas/v3/`, verschärft um `additionalProperties: false` (ein Tippfehler im Schlüssel fällt auf). Die Topics werden mit `datenspec.topics` verglichen, sobald `datenspec` installiert ist (sonst übersprungen).
+- Jede erzeugte Nachricht validiert gegen die JSON-Schemas in `external/Thesis-Datenspec/schemas/`, verschärft um `additionalProperties: false` (ein Tippfehler im Schlüssel fällt auf). Die Topics werden mit `datenspec.topics` verglichen, sobald `datenspec` installiert ist (sonst übersprungen).
 - Invarianten: `seq` lückenlos je Typ und Scope; `n_data` = Anzahl `data`; Start und Ende im selben Boot, `up`/`seq` des Endes ≥ bzw. > Start; `ntp.last_up ≤ up`; `buf.fill ≤ cap`; `sd.free ≤ sd.total`; `peak_nm = null` für `vis` (Konsistenzregeln aus `spec-aenderungen.md` #4).
 - Determinismus: zwei Läufe mit gleichem Seed sind byte-gleich.
 - Befehlsautomat: Tabelle aus 3.3 als parametrisierter Test.

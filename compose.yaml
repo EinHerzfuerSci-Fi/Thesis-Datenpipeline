@@ -40,8 +40,6 @@ x-pipeline: &pipeline
     # sonst steht in der Version "unknown" (ADR 0004).
     args:
       GIT_COMMIT: ${GIT_COMMIT:-unknown}
-    secrets:
-      - github_token
   image: thesis-datenpipeline:latest
   profiles: [pipeline]
   restart: unless-stopped
@@ -239,7 +237,3 @@ volumes:
   db-results-data:
   grafana-data:
   prometheus-data:
-
-secrets:
-  github_token:
-    environment: GITHUB_TOKEN
