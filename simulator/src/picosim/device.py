@@ -40,7 +40,7 @@ from picosim.sensors import (
 log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
-"""Wert von ``v``: Spec v0.3.0 und v0.4.0 haben ``v2`` direkt geändert, ``v`` bleibt 2."""
+"""Wert von ``v``: Spec v0.3.0 bis v0.5.0 haben ``v2`` direkt geändert, ``v`` bleibt 2."""
 
 
 @dataclass(frozen=True)
@@ -75,6 +75,14 @@ class Profile:
                 "sequence": list(self.capture.sequence),
                 "settle_ms": self.capture.settle_ms,
                 "on_ms": self.capture.on_ms,
+                "gain_control": {
+                    "mode": self.capture.gain_mode,
+                    "stages": (
+                        None
+                        if self.capture.gain_stages is None
+                        else list(self.capture.gain_stages)
+                    ),
+                },
             },
         }
 
@@ -84,6 +92,11 @@ DEFAULT_PROFILES: dict[str, Profile] = {
     DEFAULT_PROFILE: Profile(),
     "fast_nir": Profile(
         sample_interval_ms=250, capture=Capture(sequence=("dark", "nir"), on_ms=20)
+    ),
+    "agc_dark": Profile(
+        capture=Capture(
+            sequence=("dark", "nir", "blue"), gain_mode="dark", gain_stages=(8, 9, 10, 11)
+        )
     ),
 }
 
@@ -102,6 +115,8 @@ class PicoConfig:
     default_dur_s: int = 600
     """Dauer bei ``cmd start`` mit ``dur = null``."""
     tele_interval_s: float = 60.0
+    alarm_interval_s: float = 5.0
+    """Alarmprüfung außerhalb von Messreihen (Spec 0.5.0); in Messreihen je ``data``."""
     ntp_interval_s: float = 900.0
     first_sync_s: float | None = 2.0
     """Erste NTP-Synchronisation nach dem Boot; ``None`` = nie (``ts`` bleibt ``null``)."""
@@ -211,6 +226,12 @@ class SimPico:
 
         gen = self._generation
         self._every(1.0, self.config.tele_interval_s, gen, self._send_tele)
+        self._every(
+            self.config.alarm_interval_s,
+            self.config.alarm_interval_s,
+            gen,
+            self._watch_alarms,
+        )
         if self.config.first_sync_s is not None:
             self._every(
                 self.config.first_sync_s, self.config.ntp_interval_s, gen, self._ntp_sync
@@ -492,9 +513,15 @@ class SimPico:
 
     # Alarme
 
-    def _check_alarms(self, m: dict[str, Any], seq: int) -> None:
+    def _watch_alarms(self) -> None:
+        """Außerhalb von Messreihen: Alarme ohne Datensatz, ``ref_seq = null``."""
+        if self.run is None:
+            self._check_alarms({"dht22": self.sensors.dht22(self.scheduler.now)}, None)
+
+    def _check_alarms(self, m: dict[str, Any], seq: int | None) -> None:
+        """``seq`` des auslösenden ``data``-Datensatzes; ``None`` außerhalb von Messreihen."""
         dht = m.get("dht22")
-        if not dht or self.run is None:
+        if not dht:
             return
         for alarm in self.config.alarms:
             value = dht.get(alarm.quantity)
@@ -518,7 +545,7 @@ class SimPico:
                 "sev": alarm.sev,
                 "ref_seq": seq,
             }
-            self._emit("alert", body, run=self.run.run_id, alarm_id=alarm.id)
+            self._emit("alert", body, run=self.run_id, alarm_id=alarm.id)
 
     # Datensätze
 
@@ -621,7 +648,11 @@ class SimPico:
                 "resolution_bits": cfg.ds18b20_resolution_bits,
                 "rom": self.sensors.rom if cfg.ds18b20 else None,
             },
-            "tcs3448": {"smux_mode": cfg.smux_mode, "agc": cfg.agc},
+            # agc: regelt die aktive Messreihe den Gain (Spec 0.5.0); info kommt beim Boot.
+            "tcs3448": {
+                "smux_mode": cfg.smux_mode,
+                "agc": self.run is not None and self.run.profile.capture.regulated,
+            },
             "leds": [
                 {"id": led, "peak_nm": LED_PEAK_NM[led], "pin": 16 + i}
                 for i, led in enumerate(LED_IDS)

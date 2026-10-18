@@ -103,8 +103,13 @@ def test_alerts_and_sensor_errors(offline: Offline) -> None:
     assert [(a["id"], a["state"]) for a in alerts] == [
         ("temp_high", "raised"),
         ("temp_high", "cleared"),
+        ("temp_high", "raised"),
+        ("temp_high", "cleared"),
     ]
     assert alerts[0]["val"] > alerts[0]["thr"]
+    # Die ersten beiden in der Messreihe, die letzten beiden danach (Spec 0.5.0).
+    assert [a["run"] is None for a in alerts] == [False, False, True, True]
+    assert all((a["run"] is None) == (a["ref_seq"] is None) for a in alerts)
     alert_topics = {s.topic for s in manifest.sent if "/alert/" in s.topic}
     assert alert_topics == {topics.topic("alert", alerts[0]["dev"], "temp_high")}
     assert [e["module"] for e in _by_kind(manifest, "err")] == ["ds18b20", "dht22"]
@@ -112,6 +117,19 @@ def test_alerts_and_sensor_errors(offline: Offline) -> None:
     assert any(d["m"]["ds18b20"] is None for d in data)
     assert any(d["m"]["dht22"] is None for d in data)
     assert sum(85.0 in (d["m"]["ds18b20"] or {}).values() for d in data) == 1
+
+
+def test_gain_regulation(offline: Offline) -> None:
+    manifest = offline("gain_regulation")
+    (start,) = [r for r in _by_kind(manifest, "run") if r["ev"] == "start"]
+    gain = start["cfg"]["capture"]["gain_control"]
+    assert gain == {"mode": "dark", "stages": [8, 9, 10, 11]}
+    captures = [c for d in _by_kind(manifest, "data") for c in d["m"]["tcs3448"]]
+    assert {c["gain"] for c in captures} <= set(gain["stages"])
+    # Beleuchtet unter 80 % Vollausschlag heruntergeregelt, dunkel die höchste Stufe.
+    assert {c["gain"] for c in captures if c["ill"] == "dark"} == {11}
+    assert {c["gain"] for c in captures if c["ill"] != "dark"} == {9}
+    assert not any(c["sat"] for c in captures)
 
 
 def test_ts_null_until_first_sync(offline: Offline) -> None:

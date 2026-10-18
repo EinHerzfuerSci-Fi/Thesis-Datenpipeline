@@ -59,7 +59,7 @@ flowchart LR
 
 ## 3. Datenmodell der Nachrichten
 
-Die verbindliche Definition sind die Pydantic-Modelle im Paket `datenspec` aus dem Schema-Repo, eingebunden als Submodul `external/Thesis-Datenspec` (Pfadquelle in `pyproject.toml`; der Stand ist der Commit des Submoduls, derzeit v0.4.0). Die daraus erzeugten JSON-Schemas liegen dort unter [`schemas/`](../external/Thesis-Datenspec/schemas/). Die Nachrichten tragen weiter Schema-Version `v` = 2 (v0.3.0 und v0.4.0 haben `v2` direkt geändert, weil es noch keine Daten gab). Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
+Die verbindliche Definition sind die Pydantic-Modelle im Paket `datenspec` aus dem Schema-Repo, eingebunden als Submodul `external/Thesis-Datenspec` (Pfadquelle in `pyproject.toml`; der Stand ist der Commit des Submoduls, derzeit v0.5.5). Die daraus erzeugten JSON-Schemas liegen dort unter [`schemas/`](../external/Thesis-Datenspec/schemas/). Die Nachrichten tragen weiter Schema-Version `v` = 2 (v0.3.0 bis v0.5.0 haben `v2` direkt geändert, weil es noch keine Daten gab). Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
 
 ### Header jedes Pico-Datensatzes
 
@@ -86,7 +86,7 @@ Eingesetzt wird der Raspberry Pi Pico 2. `ts` wird in ganzen Sekunden übertrage
 | `data` | ein Messzyklus: DHT22, DS18B20, Liste der TCS3448-Messungen | pro Messreihe | `measurements`, `tcs_captures` |
 | `run` | `ev: start` (geplante Dauer, `session`, `cmd_id`) bzw. `ev: end` (`reason`, `n_data`, `cmd_id`) | pro Boot | `runs` |
 | `tele` | Gesundheits-Snapshot (~60 s): RAM, CPU-Temperatur, WLAN, MQTT, SD, Puffer, NTP-Status | pro Boot | `telemetry` |
-| `alert` | Alarmwechsel (`raised`/`cleared`) mit Wert, Schwelle, Schwere, `ref_seq` | pro Boot | `alerts` |
+| `alert` | Alarmwechsel (`raised`/`cleared`) mit Wert, Schwelle, Schwere, `ref_seq`; auch außerhalb von Messreihen (`run` und `ref_seq` `null`, seit v0.5.0) | pro Boot | `alerts` |
 | `err` | Fehler eines Firmware-Moduls: `module`, `reason`, `code` | pro Boot | `errors` |
 | `log` | Log-Level, Modul und Nachricht | pro Boot | `logs` |
 | `ack` | Bestätigung eines Befehls: `cmd_id`, `res` (`ok`/`rejected`/`error`) | pro Boot | `command_acks` |
@@ -175,7 +175,7 @@ Für längeren Offline-Betrieb wäre ein externes RTC-Modul mit Batterie (z. B. 
 Die Laptop-CLI (`src/pipeline/control/`) sendet `start`- und `stop`-Befehle über MQTT.
 
 - **Start** (`act: start`): mit `dur`, optional einer gemeinsamen `session` für mehrere Picos und einem Messprofil `profile` (seit `datenspec` v0.4.0). `dur = null` bedeutet die Standarddauer aus der Pico-Konfiguration, `profile = null` das Standardprofil des Picos; ein unbekanntes Profil lehnt der Pico ab (`ack` mit `res: rejected`). Die `run`-ID vergibt der Pico.
-- **Messprofile:** Der Pico hält seine Profile (Name → Messintervall und Ablauf des TCS3448-Zyklus) in einer Datei; `info.profiles` nennt die Namen und das Standardprofil. Der Start-Datensatz der Messreihe trägt das genutzte Profil und dessen Einstellungen (`cfg`); sie landen in `runs`.
+- **Messprofile:** Der Pico hält seine Profile (Name → Messintervall und Ablauf des TCS3448-Zyklus) in einer Datei; `info.profiles` nennt die Namen und das Standardprofil. Der Start-Datensatz der Messreihe trägt das genutzte Profil und dessen Einstellungen (`cfg`), seit v0.5.0 auch die Gain-Regelung (`cfg.capture.gain_control`: `fixed`, `ams` oder `dark` mit den erlaubten Stufen); sie landen in `runs`.
 - **Stopp** (`act: stop`): nennt `run`. Passt sie nicht zur laufenden Messreihe, lehnt der Pico ab (`ack` mit `res: rejected`).
 - Jeder Befehl trägt eine eindeutige `id` (UUID). Jeder Pico, der ihn erhält, antwortet mit einem `ack` (`cmd_id`, `res`); bei `thesis/all/cmd` also ein Ack pro Pico. Der `run`-Datensatz nennt die `cmd_id`, die ihn ausgelöst hat.
 - **Befehle werden nie retained gesendet**, sonst würde ein alter Stopp nach einem Reconnect die nächste Messreihe beenden.

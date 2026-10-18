@@ -29,6 +29,7 @@ SCENARIOS = [
     "happy_path",
     "session_three_picos",
     "manual_stop",
+    "gain_regulation",
     "command_rejections",
     "reboot_mid_run",
     "unsynced_start",

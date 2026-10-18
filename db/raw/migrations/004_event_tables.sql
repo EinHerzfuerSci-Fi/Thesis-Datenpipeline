@@ -16,7 +16,7 @@ CREATE TABLE alerts (
     val double precision NULL,
     thr double precision NULL,
     sev text NOT NULL CHECK (sev IN ('warn', 'crit')),
-    ref_seq integer NOT NULL CHECK (ref_seq >= 0),
+    ref_seq integer NULL CHECK (ref_seq >= 0),
 
     PRIMARY KEY (device_id, boot_id, seq, source),
     FOREIGN KEY (device_id, boot_id) REFERENCES boots,
@@ -26,7 +26,9 @@ CREATE TABLE alerts (
         (ts_quality = 'synced') = (ts_device_reported IS NOT NULL)
     ),
 
-    CONSTRAINT alerts_val_needs_thr CHECK (val IS NULL OR thr IS NOT NULL)
+    CONSTRAINT alerts_val_needs_thr CHECK (val IS NULL OR thr IS NOT NULL),
+
+    CONSTRAINT alerts_ref_seq_in_run CHECK ((run_id IS NULL) = (ref_seq IS NULL))
 );
 
 CREATE INDEX alerts_device_alert_ts ON alerts (device_id, alert_id, ts_device DESC);

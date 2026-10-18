@@ -78,6 +78,8 @@ GRANT UPDATE (
     capture_sequence,
     capture_settle_ms,
     capture_on_ms,
+    gain_mode,
+    gain_stages,
     stop_cmd_id,
     ts_end,
     ts_quality_end,

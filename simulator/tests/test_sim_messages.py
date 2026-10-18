@@ -101,6 +101,8 @@ def test_cross_record_rules(offline: Offline, scenario_name: str) -> None:
                     assert m["ntp"]["last_up"] <= m["up"]
             case "data" if m["m"]["ds18b20"] is not None:
                 assert list(m["m"]["ds18b20"]) == [roms[m["dev"], m["boot"]]]
+            case "alert" if m["run"] is None:
+                assert m["ref_seq"] is None
             case "alert":
                 assert (m["dev"], m["run"], m["ref_seq"]) in data_seqs
             case _:

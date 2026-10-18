@@ -232,11 +232,12 @@ Ein Test besteht dann im Kern aus `manifest = simulate("mqtt_outage")` und `asse
 | `happy_path` | 1 Pico, Start per Befehl, Ende nach Dauer | ✅ |
 | `session_three_picos` | Session, `thesis/all/cmd`, 3 Acks, 3 Messreihen, Tags, Annotation | ✅ |
 | `manual_stop` | Standarddauer bei `dur = null`, `reason = manual` mit `cmd_id` | ✅ |
+| `gain_regulation` | Profil `agc_dark`: `gain_control.mode = dark`, Gain je Aufnahme aus `stages`, `runs.gain_*` (Spec 0.5.0) | ✅ |
 | `command_rejections` | Start während laufender Messreihe und Stopp mit falscher `run`: `ack rejected` | ✅ |
 | `reboot_mid_run` | kein Ende-Datensatz (`aborted` per Beleg), Boot-Wechsel, `info` neu, Last Will | ✅ |
 | `unsynced_start` | `ts = null` bis zur ersten Synchronisation | ✅ |
 | `device_start` | Start und Stopp am Gerät, `cmd_id = null`, unbegrenzt | ✅ |
-| `alerts_and_errors` | `alert` raised/cleared mit `ref_seq`, `err`, Sensor `null`, 85,0 °C | ✅ |
+| `alerts_and_errors` | `alert` raised/cleared mit `ref_seq`, Alarm außerhalb einer Messreihe (`run`, `ref_seq` `null`, Spec 0.5.0), `err`, Sensor `null`, 85,0 °C | ✅ |
 | `soak_1h` (`instant`) | 3 Picos × 10 Hz × 1 h = 105.000 `data`; ~20 s offline | ✅ |
 | `mqtt_outage` | Puffer, Nachsenden in Reihenfolge und rückwärts (Ende vor Start), Last Will beim Abbruch, Verluste einzeln/Bereich/Rate, verlorener Start und verlorenes Ende | ✅ |
 | `duplicates_and_conflicts`, `garbage` | `duplicate`, `conflict`, `json`, `schema`, `mapping`, `ignored` | ✅ |

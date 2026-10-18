@@ -417,7 +417,7 @@ Nach dem Anlegen prüfen: `timescaledb_information.jobs` darf keine Columnstore-
 
 ## Offene Punkte
 
-- Fortlaufendes `up` in der Firmware sicherstellen (C1). Topics stehen in `datenspec.topics`. Die Schemaänderungen sind mit `v2` umgesetzt (zuletzt `datenspec` v0.4.0), siehe [ADR 0002](0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2).
+- Fortlaufendes `up` in der Firmware sicherstellen (C1). Topics stehen in `datenspec.topics`. Die Schemaänderungen sind mit `v2` umgesetzt (zuletzt `datenspec` v0.5.5), siehe [ADR 0002](0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2).
 - Umgesetzt in `compose.yaml`: `ingestor` und `sd-importer` melden sich als `ingestor` an, `evaluator` als `evaluator`, Grafana als `grafana_ro`; nur `migrate` nutzt den Superuser. Dienst `processor` meldet sich als `processor` an (ADR 0003)
 
 [`docs/architecture.md`](../architecture.md) ist an ADR 0001, ADR 0002, ADR 0003 und ADR 0004 angeglichen.

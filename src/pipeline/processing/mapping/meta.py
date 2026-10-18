@@ -96,6 +96,7 @@ def _start(tx: Tx, record: RunStartRecord, run: RunState | None, time: Any) -> E
         return _second(
             tx, record, run.start_source, run.start_raw_id, run.start["seq_start"]
         )
+    gain = record.cfg.capture.gain_control
     start = {
         "session_id": record.session,
         "planned_duration_s": record.duration,
@@ -109,6 +110,8 @@ def _start(tx: Tx, record: RunStartRecord, run: RunState | None, time: Any) -> E
         "capture_sequence": list(record.cfg.capture.sequence),
         "capture_settle_ms": record.cfg.capture.settle_ms,
         "capture_on_ms": record.cfg.capture.on_ms,
+        "gain_mode": gain.mode,
+        "gain_stages": None if gain.stages is None else list(gain.stages),
     }
     tx.ensure_session(record.session)
     source, raw_id = tx.row.source, tx.row.id

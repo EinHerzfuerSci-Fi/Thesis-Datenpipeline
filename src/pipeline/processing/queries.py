@@ -61,6 +61,8 @@ RUN_START_COLUMNS = (
     "capture_sequence",
     "capture_settle_ms",
     "capture_on_ms",
+    "gain_mode",
+    "gain_stages",
 )
 RUN_END_COLUMNS = (
     "stop_cmd_id",

@@ -3,7 +3,7 @@
 Stand: 2026-10-02
 Status: angenommen
 
-Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen der Rohdaten-DB fest. Grundlage ist das Nachrichtenschema `v2` (`datenspec` v0.4.0, JSON-Schemas im Submodul [`external/Thesis-Datenspec/schemas/`](../../external/Thesis-Datenspec/schemas/)). Die Änderungen gegenüber `v1`, die für diese Entscheidungen nötig waren, stehen im Abschnitt [Schemaänderungen v1 → v2](#schemaänderungen-v1--v2).
+Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen der Rohdaten-DB fest. Grundlage ist das Nachrichtenschema `v2` (`datenspec` v0.5.5, JSON-Schemas im Submodul [`external/Thesis-Datenspec/schemas/`](../../external/Thesis-Datenspec/schemas/)). Die Änderungen gegenüber `v1`, die für diese Entscheidungen nötig waren, stehen im Abschnitt [Schemaänderungen v1 → v2](#schemaänderungen-v1--v2).
 
 **(angepasst durch ADR 0003)** Der Ingest ist ELT ([ADR 0003](0003-ingest-elt.md)): Die Ingest-Dienste (MQTT-Ingest, SD-Importer) schreiben nur `raw_messages` und `imports`; alle übrigen Tabellen schreibt `processor`. Wo dieses Dokument vom „Ingestor“ spricht, ist für alles außer dem Anlanden `processor` gemeint.
 
@@ -219,7 +219,7 @@ Alarmwechsel vom Pico (`k = alert`), nur beim Übergang gesendet.
 | `val` | `double precision`, nullable | `val` |
 | `thr` | `double precision`, nullable | `thr`, `CHECK (val is null or thr is not null)` |
 | `sev` | `text`, `CHECK (sev in ('warn','crit'))` | `sev` |
-| `ref_seq` | `integer` | `ref_seq`, zeigt auf `measurements (device_id, run_id, seq)` mit `run_id` aus dem Header |
+| `ref_seq` | `integer`, nullable, `CHECK (ref_seq >= 0)` | `ref_seq`, zeigt auf `measurements (device_id, run_id, seq)` mit `run_id` aus dem Header. `NULL` genau dann, wenn `run_id` `NULL` ist (Alarm außerhalb einer Messreihe, seit v0.5.0): `CHECK ((run_id IS NULL) = (ref_seq IS NULL))` |
 
 **Alarmierung:** Schwellwerte prüft der Pico, und Grafana alarmiert auf `alerts`. „Pico offline“ und Datenlücken erkennt nur die Pipeline: ausbleibende `telemetry` („No data“) bzw. Lücken in `measurements.seq`.
 
@@ -376,6 +376,8 @@ Aus `k = run` mit `ev = start` bzw. `ev = end`. Die Zeile entsteht beim Start (o
 | `sample_interval_ms` | `integer`, nullable, `CHECK (> 0)` | Start: `cfg.sample_interval_ms` (bis v0.3.0 `boots`, aus `info.sys`) |
 | `capture_sequence` | `text[]`, nullable, `CHECK` Werte aus `dark`, `nir`, `blue`, `vis` | Start: `cfg.capture.sequence` (bis v0.3.0 `boots`, aus `info.capture`) |
 | `capture_settle_ms`, `capture_on_ms` | `integer`, nullable, `CHECK (>= 0)` | Start: `cfg.capture.*` |
+| `gain_mode` | `text`, nullable, `CHECK (gain_mode in ('fixed','ams','dark'))` | Start: `cfg.capture.gain_control.mode` (seit v0.5.0); Pflicht in `runs_start_complete` |
+| `gain_stages` | `smallint[]`, nullable, `CHECK` Werte 0…12 | Start: `cfg.capture.gain_control.stages`; `NULL` genau bei `gain_mode = 'fixed'` (`runs_gain_stages_mode`) |
 | `state` | `text`, `CHECK (state in ('running','finished'))` | **angepasst durch ADR 0003:** ohne `aborted`, das die View `runs_current` berechnet |
 | `end_reason` | `text`, nullable, `CHECK (end_reason in ('duration','manual','error'))` | Ende: `reason` (**angepasst durch ADR 0003:** ohne `aborted`) |
 | `n_data` | `integer`, nullable | Ende: `n_data`; die `data`-`seq` der Messreihe laufen von 0 bis `n_data − 1` |
@@ -396,7 +398,7 @@ Fängt Fehler in `processor` ab (**angepasst durch ADR 0003**); eine Zustandsän
 
 **Ende nach `aborted`** (**angepasst durch ADR 0003**): `aborted` wird nicht mehr gespeichert, ein spätes Ende ist einfach `running` → `finished`. Ob eine laufende Messreihe in Wahrheit schon zu Ende ist, berechnet die View `runs_current` (`effective_state`: `aborted` bei neuerem Boot oder neuerer Messreihe desselben Picos, `overdue` bei `created_at` + `planned_duration_s` + 20 min < `now()`), siehe [ADR 0003, G](0003-ingest-elt.md#g-ende-einer-messreihe-aborted-und-overdue-berechnet). Die frühere Entscheidung „auf `finished` korrigieren, Zwischenstand in `run_events`“ entfällt damit.
 
-**Spaltenweises `UPDATE`:** `processor` (**angepasst durch ADR 0003**, vorher `ingestor`) bekommt `UPDATE` nur auf die Spalten, die er setzt (`GRANT UPDATE (is_placeholder, session_id, planned_duration_s, start_cmd_id, stop_cmd_id, ts_start, ts_quality_start, uptime_start_ms, seq_start, profile, sample_interval_ms, capture_sequence, capture_settle_ms, capture_on_ms, ts_end, ts_quality_end, uptime_end_ms, seq_end, state, end_reason, n_data, sd_imported_at) ON runs TO processor`). **(angepasst durch ADR 0003)** `runs.notes` entfällt; Notizen zu Messreihen stehen in der von Hand gepflegten Tabelle `run_notes (device_id, run_id, notes)`, PK `(device_id, run_id)`, ohne FK ([ADR 0003, F1](0003-ingest-elt.md#f1-handgepflegte-daten-in-eigenen-tabellen)). Handgepflegte Spalten in Tabellen von `processor` gibt es nicht mehr.
+**Spaltenweises `UPDATE`:** `processor` (**angepasst durch ADR 0003**, vorher `ingestor`) bekommt `UPDATE` nur auf die Spalten, die er setzt (`GRANT UPDATE (is_placeholder, session_id, planned_duration_s, start_cmd_id, stop_cmd_id, ts_start, ts_quality_start, uptime_start_ms, seq_start, profile, sample_interval_ms, capture_sequence, capture_settle_ms, capture_on_ms, gain_mode, gain_stages, ts_end, ts_quality_end, uptime_end_ms, seq_end, state, end_reason, n_data, sd_imported_at) ON runs TO processor`). **(angepasst durch ADR 0003)** `runs.notes` entfällt; Notizen zu Messreihen stehen in der von Hand gepflegten Tabelle `run_notes (device_id, run_id, notes)`, PK `(device_id, run_id)`, ohne FK ([ADR 0003, F1](0003-ingest-elt.md#f1-handgepflegte-daten-in-eigenen-tabellen)). Handgepflegte Spalten in Tabellen von `processor` gibt es nicht mehr.
 
 ### `run_events`
 
@@ -631,6 +633,18 @@ Messprofile, im Schema-Repo umgesetzt (nicht aus [`docs/spec-aenderungen.md`](..
 | 3 | `info`: `sys.sample_interval_ms` und `capture` entfernt; neue Pflichtgruppe `profiles` (`names`, `default`) | Spalten aus `boots` entfernt (auch aus `boots_info_complete`); `profiles` nicht gespeichert |
 
 Messintervall und Ablauf eines TCS3448-Zyklus gehören damit zur Messreihe, nicht mehr zum Boot: Ein Pico kann innerhalb eines Boots Messreihen mit verschiedenen Profilen fahren.
+
+## Schemaänderungen in `datenspec` v0.5.0 (Submodul v0.5.5)
+
+Alarme außerhalb von Messreihen und Gain-Regelung je Messreihe, im Schema-Repo umgesetzt. Wieder ohne Daten, daher `v2` direkt geändert; `v` bleibt 2. v0.5.5 ist nur ein Versionssprung ohne Änderung an Schema und Modellen. Die Migrationen `002`, `004` und `006` wurden direkt angepasst (2026-10-18).
+
+| # | Änderung | DB |
+|---|---|---|
+| 1 | `alert`: `ref_seq` darf `null` sein, genau dann, wenn `run` `null` ist; der Pico prüft seine Alarme auch außerhalb von Messreihen | `alerts.ref_seq` nullable, `CHECK alerts_ref_seq_in_run` |
+| 2 | `run` Start: Pflichtgruppe `cfg.capture.gain_control` mit `mode` (`fixed`, `ams`, `dark`) und `stages` (Gain-Indizes 0…12, streng aufsteigend, mindestens zwei; `null` genau bei `fixed`). Jeder `gain` einer geregelten Messreihe ist eine ihrer Stufen | `runs.gain_mode`, `runs.gain_stages`; `gain_mode` Pflicht in `runs_start_complete`, `CHECK runs_gain_stages_mode` |
+| 3 | `info`: `tcs3448.agc` heißt jetzt „die aktive Messreihe regelt den Gain“ (`mode` ≠ `fixed`), außerhalb einer Messreihe `false` | `boots.tcs_agc` unverändert; da `info` beim Boot kommt, ist es dort meist `false`. Maßgeblich für eine Messreihe ist `runs.gain_mode` |
+
+Streng aufsteigend und „mindestens zwei Stufen“ prüft nur die Spec beim Parsen, nicht die DB (wie „genau ein `dark`“ in `capture_sequence`).
 
 ## Offene Punkte
 

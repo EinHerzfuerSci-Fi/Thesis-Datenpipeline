@@ -55,6 +55,12 @@ def manual_stop(w: World) -> None:
     w.at(20, lambda: w.laptop.stop(w.picos[0].dev, _run_of(w, 0)))
 
 
+@scenario("gain_regulation", duration_s=30)
+def gain_regulation(w: World) -> None:
+    """Start mit Profil agc_dark: Gain je Aufnahme aus den Stufen geregelt (Spec 0.5.0)."""
+    w.at(5, lambda: w.laptop.start(w.picos[0].dev, dur=20, profile="agc_dark"))
+
+
 @scenario("command_rejections", duration_s=45)
 def command_rejections(w: World) -> None:
     """Start mit unbekanntem Profil, Start während einer laufenden Messreihe und Stopp mit
@@ -88,10 +94,11 @@ def device_start(w: World) -> None:
     w.at(25, lambda: w.picos[0].end_run("manual"))
 
 
-@scenario("alerts_and_errors", duration_s=180)
+@scenario("alerts_and_errors", duration_s=200)
 def alerts_and_errors(w: World) -> None:
     """Temperatur über der Schwelle (alert raised/cleared), Ausfälle von DS18B20 und DHT22,
-    einmal der DS18B20-Einschaltwert 85,0 °C."""
+    einmal der DS18B20-Einschaltwert 85,0 °C; nach der Messreihe noch ein Alarm ohne
+    Messreihe (run und ref_seq null)."""
     pico = w.picos[0]
 
     def set_temperature(value: float) -> None:
@@ -103,6 +110,8 @@ def alerts_and_errors(w: World) -> None:
     w.at(60, lambda: pico.fail_sensor("ds18b20", 20))
     w.at(90, lambda: set_temperature(22.0))
     w.at(120, lambda: pico.fail_sensor("dht22", 10))
+    w.at(172, lambda: set_temperature(31.5))
+    w.at(186, lambda: set_temperature(22.0))
 
 
 @scenario(

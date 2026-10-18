@@ -213,7 +213,7 @@ def test_processor_schreibt_alle_tabellen(raw_db):
             " ts_quality_start = 'synced', uptime_start_ms = 0, seq_start = 0,"
             " profile = 'standard', sample_interval_ms = 1000,"
             " capture_sequence = ARRAY['dark','nir'], capture_settle_ms = 5,"
-            " capture_on_ms = 50"
+            " capture_on_ms = 50, gain_mode = 'fixed'"
             " WHERE device_id = %s AND run_id = 0",
             (session, cmd, TS, DEV),
         )

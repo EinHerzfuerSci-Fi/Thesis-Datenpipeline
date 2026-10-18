@@ -99,6 +99,14 @@ class Capture:
     sequence: tuple[str, ...] = ILLUMINATIONS
     settle_ms: int = 5
     on_ms: int = 50
+    gain_mode: str = "fixed"
+    """``cfg.capture.gain_control.mode`` (Spec 0.5.0): ``fixed``, ``ams`` oder ``dark``."""
+    gain_stages: tuple[int, ...] | None = None
+    """Gain-Indizes, aus denen die Regelung wählt; ``None`` genau bei ``fixed``."""
+
+    @property
+    def regulated(self) -> bool:
+        return self.gain_mode != "fixed"
 
 
 @dataclass(frozen=True)
@@ -110,7 +118,7 @@ class SensorConfig:
     tcs3448: bool = True
     ds18b20_resolution_bits: int = 12
     gain: int = 9
-    agc: bool = False
+    """Gain-Index bei ``gain_control.mode = fixed``."""
     atime: int = 29
     astep: int = 599
     led_duty: float = 0.5
@@ -146,6 +154,10 @@ class Sensors:
     def _responds(self, sensor: str) -> bool:
         return getattr(self.config, sensor) and sensor not in self.failed
 
+    def dht22(self, t: float) -> dict[str, float | None] | None:
+        """Nur der DHT22, für die Alarmprüfung außerhalb von Messreihen."""
+        return self._dht22(t, self.environment.temperature(t))
+
     def _dht22(self, t: float, air: float) -> dict[str, float | None] | None:
         if not self._responds("dht22"):
             return None
@@ -167,12 +179,13 @@ class Sensors:
         if not self._responds("tcs3448"):
             return None
         cfg = self.config
-        gain_factor = 0.5 * 2.0**cfg.gain
         led_output = 1.0 - _LED_TEMP_COEFF * (air - 25.0)
         captures = []
         for idx, ill in enumerate(capture.sequence):
             duty = {led: (cfg.led_duty if led == ill else 0.0) for led in LED_IDS}
-            light = duty.get(ill, 0.0) * led_output * _COUNTS_PER_UNIT * gain_factor
+            unit = duty.get(ill, 0.0) * led_output * _COUNTS_PER_UNIT
+            gain = self._gain(capture, unit * max(_RESPONSE[ill].values()))
+            light = unit * _gain_factor(gain)
             raw = {
                 ch: self._count(_DARK_COUNTS + resp * light, cfg.full_scale)
                 for ch, resp in _RESPONSE[ill].items()
@@ -182,7 +195,7 @@ class Sensors:
                     "ill": ill,
                     "led": duty,
                     "dt": idx * (capture.settle_ms + capture.on_ms) + capture.settle_ms,
-                    "gain": cfg.gain,
+                    "gain": gain,
                     "atime": cfg.atime,
                     "astep": cfg.astep,
                     "raw": raw,
@@ -195,6 +208,20 @@ class Sensors:
             )
         return captures
 
+    def _gain(self, capture: Capture, peak_per_gain: float) -> int:
+        """Gain-Index einer Aufnahme. Geregelt: die höchste Stufe, bei der der stärkste
+        Kanal unter 80 % des Vollausschlags bleibt, sonst die niedrigste. Vereinfacht für
+        ``ams`` und ``dark`` gleich; der Simulator kennt das Licht schon vorher."""
+        if not capture.regulated or capture.gain_stages is None:
+            return self.config.gain
+        limit = 0.8 * self.config.full_scale
+        fitting = [
+            g
+            for g in capture.gain_stages
+            if _DARK_COUNTS + peak_per_gain * _gain_factor(g) <= limit
+        ]
+        return max(fitting, default=capture.gain_stages[0])
+
     def _count(self, mean: float, full_scale: int) -> int:
         noisy = mean * (1.0 + self.rng.gauss(0, 0.01)) + self.rng.gauss(0, 3.0)
         return int(_clamp(round(noisy), 0, full_scale))
@@ -202,3 +229,8 @@ class Sensors:
 
 def _clamp[T: (int, float)](value: T, low: T, high: T) -> T:
     return max(low, min(high, value))
+
+
+def _gain_factor(gain: int) -> float:
+    """Verstärkung des TCS3448-Gain-Index 0..12: 0,5 bis 2048."""
+    return 0.5 * 2.0**gain

@@ -106,6 +106,10 @@ CREATE TABLE runs (
         CHECK (capture_sequence <@ ARRAY['dark', 'nir', 'blue', 'vis']),
     capture_settle_ms integer NULL CHECK (capture_settle_ms >= 0),
     capture_on_ms integer NULL CHECK (capture_on_ms >= 0),
+    gain_mode text NULL CHECK (gain_mode IN ('fixed', 'ams', 'dark')),
+    gain_stages smallint[] NULL
+        CONSTRAINT runs_gain_stages_values
+        CHECK (0 <= ALL (gain_stages) AND 12 >= ALL (gain_stages)),
 
     stop_cmd_id uuid NULL,
     ts_end timestamptz NULL,
@@ -136,7 +140,12 @@ CREATE TABLE runs (
             AND sample_interval_ms IS NOT NULL
             AND capture_sequence IS NOT NULL
             AND capture_settle_ms IS NOT NULL
-            AND capture_on_ms IS NOT NULL)
+            AND capture_on_ms IS NOT NULL
+            AND gain_mode IS NOT NULL)
+    ),
+
+    CONSTRAINT runs_gain_stages_mode CHECK (
+        gain_mode IS NULL OR (gain_mode = 'fixed') = (gain_stages IS NULL)
     ),
 
     CONSTRAINT runs_end_complete CHECK (

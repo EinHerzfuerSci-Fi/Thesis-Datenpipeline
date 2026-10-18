@@ -35,12 +35,18 @@ def _strict(schema: Any) -> Any:
     """
     schema = copy.deepcopy(schema)
 
-    def walk(node: Any) -> None:
+    def walk(node: Any, partial: bool = False) -> None:
         if isinstance(node, dict):
-            if "properties" in node and "additionalProperties" not in node:
+            if (
+                "properties" in node
+                and "additionalProperties" not in node
+                and not partial
+            ):
                 node["additionalProperties"] = False
-            for value in node.values():
-                walk(value)
+            for key, value in node.items():
+                # if/then/else nennen nur einzelne Felder (z. B. ref_seq bei alert, seit
+                # Spec 0.5.0); dort würde additionalProperties alles andere ablehnen.
+                walk(value, key in {"if", "then", "else"})
         elif isinstance(node, list):
             for value in node:
                 walk(value)
