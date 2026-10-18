@@ -26,6 +26,11 @@ ROOT = Path(__file__).resolve().parent.parent
 DATENSPEC = Path("external") / "Thesis-Datenspec"
 # Gehashte Passwörter des Brokers; Compose bindet data/mqtt/ in den Broker ein.
 MQTT_PASSWD = ROOT / "data" / "mqtt" / "passwd"
+# Die Pipeline-Dienste liegen im Compose-Profil pipeline; jeder Aufruf, der den ganzen
+# Stack meint, nennt es, damit up und down dieselben Container sehen.
+PIPELINE_PROFILE = ("--profile", "pipeline")
+# Dienste ohne Profil, für `up --infra`.
+INFRA_SERVICES = ("mosquitto", "chrony", "db-raw", "db-results", "grafana", "prometheus")
 
 app = typer.Typer(
     add_completion=False,
@@ -128,13 +133,32 @@ def write_mqtt_passwd() -> bool:
 
 
 @app.command()
-def up() -> None:
-    """Infrastruktur starten: Datenbanken, Broker, Zeitserver, Grafana, Prometheus.
+def up(
+    infra: Annotated[
+        bool,
+        typer.Option("--infra", help="nur die Infrastruktur, ohne die Pipeline-Dienste"),
+    ] = False,
+) -> None:
+    """Stack starten und warten, bis alle Dienste bereit sind.
 
-    Erzeugt vorher die Passwortdatei des Brokers aus .env (außer bei MQTT_AUTH=off).
+    Startet Datenbanken, Broker, Zeitserver, Grafana, Prometheus und die Pipeline-Dienste
+    (Profil pipeline, mit Migration). Mit --infra nur die Infrastruktur, z. B. um einen
+    Dienst aus der Entwicklungsumgebung dagegen laufen zu lassen. Erzeugt vorher die
+    Passwortdatei des Brokers aus .env (außer bei MQTT_AUTH=off).
     """
     write_mqtt_passwd()
-    compose("up", "-d", "--wait")
+    if infra:
+        compose("up", "-d", "--wait", *INFRA_SERVICES)
+        return
+    # Fehlt das Image, baut Compose es hier; dann soll der Git-Stand stimmen wie bei build.
+    compose(
+        *PIPELINE_PROFILE,
+        "up",
+        "-d",
+        "--wait",
+        "--remove-orphans",
+        env={**os.environ, "GIT_COMMIT": git_commit()},
+    )
 
 
 @app.command("mqtt-users")
@@ -165,8 +189,13 @@ def migrate() -> None:
 
 @app.command()
 def down() -> None:
-    """Alle Container stoppen und entfernen; Volumes (Daten) bleiben."""
-    compose("--profile", "pipeline", "down")
+    """Alle Container stoppen und entfernen; Volumes (Daten) bleiben.
+
+    Immer mit dem Profil pipeline: Ein ``docker compose down`` ohne Profil entfernt das
+    Netz unter den laufenden Pipeline-Containern, die danach nicht mehr starten
+    („network not found“).
+    """
+    compose(*PIPELINE_PROFILE, "down")
 
 
 @app.command("reset-raw-db")

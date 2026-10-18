@@ -79,12 +79,18 @@ committeten Änderungen). Für ein eindeutig zuordenbares Image vorher committen
 uv run tools/dev.py up
 ```
 
-```bash
-uv run tools/dev.py migrate
-```
+`up` startet Datenbanken, Broker, Zeitserver, Grafana und Prometheus, wendet die
+Migrationen an (Service `migrate`) und startet dann die Pipeline-Dienste Ingestor,
+processor und Befehls-Bridge (Profil `pipeline`). Es wartet, bis jeder Dienst gesund ist:
+Bei den Pipeline-Diensten heißt das, der Metrik-Endpunkt antwortet; ob DB und Broker
+erreichbar sind, zeigen die Alarme in Grafana. `uv run tools/dev.py up --infra` startet
+nur die Infrastruktur, um einen Dienst aus der Entwicklungsumgebung dagegen laufen zu
+lassen (siehe unten).
 
-`up` startet Datenbanken, Broker, Zeitserver, Grafana und Prometheus. Die Pipeline-Dienste
-(Profil `pipeline`) startet `up` nicht; umgesetzt ist bisher der MQTT-Ingestor (siehe unten).
+Stoppen immer mit `uv run tools/dev.py down`. `.env` setzt `COMPOSE_PROFILES=pipeline`,
+damit auch ein direktes `docker compose down` alle Container sieht: Ohne das Profil
+entfernt es das Netz unter den laufenden Pipeline-Containern, die danach mit „network not
+found“ nicht mehr starten.
 
 | Dienst | Adresse |
 |---|---|
@@ -98,14 +104,14 @@ uv run tools/dev.py migrate
 ### MQTT-Ingestor
 
 Speichert jede Nachricht unter `thesis/#` unverändert in `raw_messages` und bestätigt sie
-dem Broker erst nach dem Commit ([ADR 0006](docs/adr/0006-mqtt-ingest.md)). Im Container
-(nach `build`, `up` und `migrate`):
+dem Broker erst nach dem Commit ([ADR 0006](docs/adr/0006-mqtt-ingest.md)). Läuft im
+Container nach `up`; einzeln neu starten:
 
 ```bash
-docker compose --profile pipeline up -d ingestor
+docker compose up -d ingestor
 ```
 
-Oder lokal aus der Entwicklungsumgebung, gegen die Container aus `up`. `.env` enthält als
+Oder lokal aus der Entwicklungsumgebung, gegen die Container aus `up --infra`. `.env` enthält als
 `RAW_DB_USER` den Superuser; der Ingestor soll sich aber mit seinen eigenen Rollen bei DB
 und Broker anmelden:
 
@@ -134,10 +140,11 @@ Der Broker speichert Sessions und Warteschlangen je nach `MQTT_PERSISTENCE` in `
 ### Verarbeitung (processor)
 
 Liest `raw_messages` und schreibt daraus die Daten- und Metatabellen samt Stand-Zeile je
-Nachricht in `raw_processing` ([ADR 0009](docs/adr/0009-processor.md)). Im Container:
+Nachricht in `raw_processing` ([ADR 0009](docs/adr/0009-processor.md)). Läuft im Container
+nach `up`; einzeln neu starten:
 
 ```bash
-docker compose --profile pipeline up -d processor
+docker compose up -d processor
 ```
 
 Oder lokal, mit der eigenen Rolle `processor`:
@@ -209,9 +216,9 @@ Zugeklappt schläft ein MacBook ohne externen Bildschirm trotzdem.
 | Befehl | macht |
 |---|---|
 | `uv run tools/dev.py build` | Image bauen (mit `datenspec` aus dem Submodul) |
-| `uv run tools/dev.py up` | Passwortdatei des Brokers erzeugen, Infrastruktur starten und warten, bis sie bereit ist |
+| `uv run tools/dev.py up` | Passwortdatei des Brokers erzeugen, Stack samt Migration und Pipeline-Diensten starten und warten, bis alles gesund ist; `--infra` nur die Infrastruktur |
 | `uv run tools/dev.py mqtt-users` | Benutzer des Brokers aus `.env` übernehmen, Broker neu starten |
-| `uv run tools/dev.py migrate` | Migrationen der Rohdaten-DB anwenden |
+| `uv run tools/dev.py migrate` | Migrationen der Rohdaten-DB erneut anwenden (`up` tut das schon) |
 | `uv run tools/dev.py down` | alles stoppen, Daten (Volumes) bleiben |
 | `uv run tools/dev.py reset-raw-db` | Rohdaten-DB **mit allen Daten löschen**, neu anlegen und migrieren (mit Rückfrage) |
 | `uv run tools/dev.py rebuild-raw` | Tabellen des processor leeren und aus `raw_messages` neu aufbauen (mit Rückfrage) |

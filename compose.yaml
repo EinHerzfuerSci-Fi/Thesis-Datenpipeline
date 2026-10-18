@@ -32,6 +32,20 @@ x-pipeline-env: &pipeline-env
   RESULTS_DB_PASSWORD: ${RESULTS_DB_PASSWORD:?in .env setzen}
   METRICS_PORT: 8000
 
+# Gesundheit der dauerhaft laufenden Pipeline-Dienste: Antwortet der Metrik-Endpunkt?
+# Prüft nur, dass der Prozess läuft und bedient; ob DB und Broker erreichbar sind, zeigen
+# die Metriken und Alarme (ADR 0005). start_period deckt den Verbindungsaufbau beim Start.
+x-healthcheck-metrics: &healthcheck-metrics
+  test:
+    - CMD
+    - python
+    - -c
+    - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/metrics', timeout=3)"
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 20s
+
 x-pipeline: &pipeline
   build:
     context: .
@@ -223,6 +237,7 @@ services:
   ingestor:
     <<: *pipeline
     command: ["python", "-m", "pipeline.ingest_mqtt"]
+    healthcheck: *healthcheck-metrics
     environment:
       <<: *pipeline-env
       RAW_DB_USER: ingestor
@@ -230,36 +245,20 @@ services:
       MQTT_USERNAME: ingestor
       MQTT_PASSWORD: ${MQTT_INGESTOR_PASSWORD:?in .env setzen}
 
-  sd-importer:
-    <<: *pipeline
-    command: ["python", "-m", "pipeline.sd_import", "watch", "/data/sd_inbox"]
-    environment:
-      <<: *pipeline-env
-      # Der SD-Importer schreibt wie der Ingestor Rohdaten und nutzt dessen Rolle.
-      RAW_DB_USER: ingestor
-      RAW_DB_PASSWORD: ${RAW_DB_INGESTOR_PASSWORD:?in .env setzen}
-    volumes:
-      - ./data/sd_inbox:/data/sd_inbox
-      - ./data/archive:/data/archive
+  # sd-importer (pipeline.sd_import, Rolle ingestor, Volumes data/sd_inbox und
+  # data/archive) und evaluator (pipeline.evaluation, Rolle evaluator, Volume
+  # data/exports) folgen mit ihrer Umsetzung (docs/architecture.md). Ohne __main__ im Paket
+  # stürzten sie beim Start ab und hielten `up --wait` auf.
 
   processor:
     <<: *pipeline
     command: ["python", "-m", "pipeline.processing"]
+    healthcheck: *healthcheck-metrics
     environment:
       <<: *pipeline-env
       # Einziger Schreiber der Daten- und Metatabellen (ADR 0003).
       RAW_DB_USER: processor
       RAW_DB_PASSWORD: ${RAW_DB_PROCESSOR_PASSWORD:?in .env setzen}
-
-  evaluator:
-    <<: *pipeline
-    command: ["python", "-m", "pipeline.evaluation"]
-    environment:
-      <<: *pipeline-env
-      RAW_DB_USER: evaluator
-      RAW_DB_PASSWORD: ${RAW_DB_EVALUATOR_PASSWORD:?in .env setzen}
-    volumes:
-      - ./data/exports:/data/exports
 
   cmd-bridge:
     <<: *pipeline
@@ -267,6 +266,7 @@ services:
     # erreichbar nur im Compose-Netz unter http://cmd-bridge:8080, für die Datenquelle
     # cmd-bridge in Grafana (E).
     command: ["python", "-m", "pipeline.cmd_bridge"]
+    healthcheck: *healthcheck-metrics
     environment:
       <<: *pipeline-env
       # Nur SELECT auf runs_current, für stop (C-1, D-2).
