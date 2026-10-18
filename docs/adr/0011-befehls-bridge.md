@@ -1,7 +1,7 @@
 # ADR 0011: Befehle aus Grafana über eine HTTP→MQTT-Bridge
 
 Stand: 2026-10-18
-Status: Entwurf, umgesetzt (2026-10-18); alle Fragen entschieden, HTTP-Bibliothek: FastAPI + uvicorn. Offen sind nur noch Prüfungen im laufenden Stack und der Abgleich mit der Firmware (siehe Ende)
+Status: Entwurf, umgesetzt (2026-10-18); alle Fragen entschieden, HTTP-Bibliothek: FastAPI + uvicorn. Formular im Stack geprüft (G). Offen ist nur noch der Abgleich mit der Firmware (siehe Ende)
 
 Legt fest, wie Befehle (`cmd`, `act: start`/`stop`) aus einem Grafana-Dashboard an einen oder mehrere Picos gelangen. Grundlage: [`architecture.md`](../architecture.md) §4.1 (Topics), §4.3 (Steuerung vom Laptop, „später kann ein Control-Service mit REST-API dazukommen; das Befehlsformat bleibt gleich“), [ADR 0007](0007-mqtt-zugriff.md) (Benutzer und ACLs), `datenspec.models.laptop` (`CmdStart`, `CmdStop`). Bisher sendet nur der Benutzer `laptop` Befehle; die Laptop-CLI (`src/pipeline/control/`) ist noch leer.
 
@@ -283,7 +283,22 @@ Gewählt, weil ein Start Parameter braucht (`dur`, `profile`, ggf. `session`) un
 | Über Datenquelle (`update.method: datasource`, Infinity 4.1.1) | Anfrage kommt vom Grafana-Backend (`Go-http-client`) mit `Authorization: Bearer …` aus dem Secret der Datenquelle. Das Token steht weder in der Seite noch in der Datenquellen-API (`secureJsonFields`). |
 | Payload über Datenquelle | Business Forms setzt `${payload}` als Text in das JSON der Abfrage ein und parst es danach. Ein Objekt wird zu `[object Object]`, ein JSON-Text bricht das JSON. Funktioniert mit `payloadMode: custom` und doppelter Kodierung: `return JSON.stringify(JSON.stringify(payload)).slice(1, -1);` |
 
-Nicht geprüft: wie das Formular eine Fehlerantwort der Bridge (`400`) über Infinity anzeigt, und Provisionierung als Datei statt über die HTTP-API.
+**Geprüft im Stack (2026-10-18)**, Wegwerf-Container (TimescaleDB, Mosquitto, `migrate`, Ingestor, `processor`, `cmd-bridge`, Grafana 13.0.2 mit Provisionierung als Datei) und drei simulierte Picos (`picosim listen`), Formular im Browser bedient:
+
+| Fall | Ergebnis |
+|---|---|
+| Start an zwei Picos mit neuer Session | Session und zwei Befehle gesendet, beide Acks `ok`, Messreihen `running` mit `session_id` |
+| Stopp an dieselben Picos | Run-Nummer aus `runs_current`, Acks `ok`, Messreihen `finished`/`manual` |
+| ungültiges Profil (`400`) | ohne eigenen Update-Code: **„Values updated successfully“**, obwohl nichts gesendet wurde; mit Update-Code (unten): Fehlermeldung |
+| Stopp ohne laufende Messreihe | `200` mit `no_active_run`, Warnung „0 gesendet, 1 ohne laufende Messreihe“ |
+| Broker gestoppt (`503`) | Fehlermeldung „Broker oder Rohdaten-DB nicht erreichbar“ |
+| Aktualisieren des Dashboards | Werte im Formular bleiben erhalten |
+
+Folgerungen für das Formular:
+
+- **Update-Code nötig:** Über eine Datenquelle wirft Business Forms bei `4xx`/`5xx` keinen Fehler, sondern übergibt eine `DataQueryResponse` mit `error`; der Standard-Code meldet jede Antwort als Erfolg. Der Update-Code im Dashboard wertet `error` und `meta.custom.responseCodeFromServer` aus und zählt bei `200` die Ergebnisse je Gerät (`root_selector: results`).
+- **Kein Fehlertext der Bridge im Formular:** Infinity reicht bei `4xx`/`5xx` nur den Status weiter, nicht den Body. Das Formular nennt daher nur die Art des Fehlers; die Einzelheiten (Feld und Regel) stehen im Log von `cmd-bridge`.
+- **„Senden“ erst nach einer Änderung:** Business Forms sperrt den Knopf, bis ein Wert vom zuletzt gesendeten abweicht (`updateEnabled: auto`). Denselben Befehl erneut zu senden, z. B. nach „kein Ack“, braucht eine Änderung im Formular oder ein Neuladen der Seite.
 
 Installation im Stack: `GF_PLUGINS_PREINSTALL_SYNC` mit festen Versionen (`volkovlabs-form-panel@6.3.5`, ggf. `yesoreyeram-infinity-datasource@4.1.1`), Dashboard unter `infra/grafana/dashboards/`, Datenquelle unter `infra/grafana/provisioning/`.
 
@@ -336,12 +351,11 @@ Einzelheiten, die beim Umsetzen festgelegt wurden:
 - **Token** mindestens 16 Zeichen (`CMD_BRIDGE_TOKEN`), Vergleich mit `hmac.compare_digest`. Der Body wird erst nach dem Token gelesen: ohne gültiges Token immer `401`, nie `400`.
 - **Beenden:** uvicorn fängt SIGTERM, beendet laufende Anfragen und trennt dann vom Broker; Exit-Code 0 wie bei den übrigen Diensten.
 - **Kein PUBACK** innerhalb von 5 s oder Verbindungsabbruch mitten im Auffächern → `error` für dieses Gerät. paho behält eine solche Nachricht und sendet sie nach dem Wiederverbinden erneut; die Message Expiry zählt erst ab dem Broker. Ein Befehl mit `error` kann also doch noch ankommen (Teilerfolg, C-2: selten); das zeigt die Ack-Tabelle.
-- **Dashboard ohne automatische Aktualisierung:** Ob sie ein halb ausgefülltes Formular zurücksetzt, ist nicht geprüft. Die Tabellen lädt der Aktualisieren-Knopf neu.
+- **Dashboard ohne automatische Aktualisierung:** Manuelles Aktualisieren lässt das Formular unverändert (geprüft, G); die automatische ist nicht geprüft. Nach dem Senden lädt der Update-Code die Tabellen nach 2 s selbst neu.
 
-Geprüft (2026-10-18): Unit-Tests (Prüfung, Auffächerung, Stopp, Status-Codes, Token), Integrationstests gegen Mosquitto 2.1.2 und TimescaleDB (ACL `cmd-bridge`, Rechte von `cmd_bridge` inkl. „nicht in den Default Privileges“, Message Expiry beim Abonnenten, PUBACK 16 = gesendet, `thesis/all/cmd` → 135, Dienst als Subprozess mit Start + Session und Stopp). Provisionierung in einem Wegwerf-Container `grafana-oss:13.0.2`: beide Plugins in den festen Versionen installiert, Datenquelle mit `secureJsonFields.httpHeaderValue1`, Dashboard mit Form-Panel geladen.
+Geprüft (2026-10-18): Unit-Tests (Prüfung, Auffächerung, Stopp, Status-Codes, Token), Integrationstests gegen Mosquitto 2.1.2 und TimescaleDB (ACL `cmd-bridge`, Rechte von `cmd_bridge` inkl. „nicht in den Default Privileges“, Message Expiry beim Abonnenten, PUBACK 16 = gesendet, `thesis/all/cmd` → 135, Dienst als Subprozess mit Start + Session und Stopp). Provisionierung in einem Wegwerf-Container `grafana-oss:13.0.2`: beide Plugins in den festen Versionen installiert, Datenquelle mit `secureJsonFields.httpHeaderValue1`, Dashboard mit Form-Panel geladen. Formular im Stack siehe G.
 
 ## Offene Punkte
 
 - Wert der Expiry bestätigen und mit dem Keepalive der Firmware abgleichen (F).
-- Im laufenden Stack prüfen: Formular → Infinity → Bridge mit echtem Senden; wie das Formular eine Fehlerantwort (`400`, `503`) anzeigt (G).
 - Nach Annahme: architecture.md §4.3 und ADR 0007, B mit **(angepasst durch ADR 0011)** markieren.

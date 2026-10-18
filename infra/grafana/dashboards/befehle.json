@@ -8,7 +8,7 @@
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 4,
   "editable": true,
   "refresh": "",
   "time": {
@@ -30,8 +30,8 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 9,
-        "h": 18
+        "w": 8,
+        "h": 11
       },
       "datasource": {
         "type": "grafana-postgresql-datasource",
@@ -58,6 +58,7 @@
           "method": "datasource",
           "datasource": "cmd-bridge",
           "payloadMode": "custom",
+          "code": "// Antwort der Bridge über Infinity (docs/adr/0011-befehls-bridge.md, C-2). Ohne\n// diesen Code meldet Business Forms jede Antwort als Erfolg, auch 400 und 503. Bei\n// 4xx/5xx reicht Infinity nur den Status weiter, nicht den Body der Bridge; die\n// Einzelheiten stehen im Log von cmd-bridge.\nconst response = context.panel.response;\nconst frame = response && response.data ? response.data[0] : undefined;\nconst custom = frame && frame.meta ? frame.meta.custom : undefined;\nconst code = custom ? custom.responseCodeFromServer : undefined;\nconst errors = {\n  400: 'Ungültige Anfrage, nichts gesendet. Einzelheiten im Log von cmd-bridge.',\n  401: 'Token abgewiesen, nichts gesendet. Datenquelle cmd-bridge prüfen (CMD_BRIDGE_TOKEN).',\n  503: 'Broker oder Rohdaten-DB nicht erreichbar, nichts gesendet.',\n};\nif (!response || response.error) {\n  const detail = response && response.error ? response.error.message : 'keine Antwort';\n  context.grafana.notifyError(['Befehl', errors[code] || 'Fehler: ' + detail]);\n  return;\n}\n// root_selector results: eine Zeile je Gerät.\nconst field = frame ? frame.fields.find((f) => f.name === 'status') : undefined;\nconst statuses = field ? Array.from(field.values) : [];\nconst count = (s) => statuses.filter((x) => x === s).length;\nconst sent = count('sent');\nconst idle = count('no_active_run');\nconst failed = count('error');\nlet text = sent + ' gesendet';\nif (idle) text += ', ' + idle + ' ohne laufende Messreihe (nichts gesendet)';\nif (failed) text += ', ' + failed + ' nicht gesendet (Log von cmd-bridge)';\nif (failed) {\n  context.grafana.notifyError(['Befehl', text]);\n} else if (idle) {\n  context.grafana.notifyWarning(['Befehl', text]);\n} else {\n  context.grafana.notifySuccess(['Befehl', text]);\n}\n// Tabellen neu laden, sobald Ingest und processor den Befehl verarbeitet haben.\nsetTimeout(() => context.grafana.refresh(), 2000);",
           "getPayload": "// Felder -> Body von POST /commands (docs/adr/0011-befehls-bridge.md, C und H).\nconst v = {};\ncontext.panel.elements.forEach((e) => {\n  v[e.id] = e.value === '' ? null : e.value;\n});\nconst start = v.act === 'start';\nconst payload = {\n  devices: v.devices || [],\n  act: v.act,\n  dur: start && v.dur ? v.dur : null,\n  profile: start ? v.profile : null,\n  // Leerer Titel = keine Session.\n  new_session: start && v.session_title\n    ? { title: v.session_title, variety: v.session_variety }\n    : null,\n};\n// Business Forms setzt ${payload} als Text in das JSON der Abfrage ein: doppelt\n// kodieren, äußere Anführungszeichen weg (ADR 0011, G).\nreturn JSON.stringify(JSON.stringify(payload)).slice(1, -1);",
           "payload": {
             "refId": "A",
@@ -65,6 +66,7 @@
             "source": "url",
             "parser": "backend",
             "format": "table",
+            "root_selector": "results",
             "url": "http://cmd-bridge:8080/commands",
             "url_options": {
               "method": "POST",
@@ -83,6 +85,8 @@
             "id": "devices",
             "title": "Picos",
             "type": "multiselect",
+            "labelWidth": 16,
+            "tooltip": "Je Pico ein eigener Befehl; nie thesis/all/cmd.",
             "optionsSource": "Query",
             "queryOptions": {
               "source": "A",
@@ -97,6 +101,8 @@
             "title": "Aktion",
             "type": "radio",
             "optionsSource": "Custom",
+            "labelWidth": 16,
+            "tooltip": "Stopp sucht die laufende Messreihe je Pico selbst; Dauer, Profil und Session gelten nur für Start.",
             "options": [
               {
                 "value": "start",
@@ -111,26 +117,34 @@
           },
           {
             "id": "dur",
-            "title": "Dauer (s, leer = Standard des Picos)",
+            "title": "Dauer (s)",
             "type": "number",
+            "labelWidth": 16,
+            "tooltip": "Leer = Standarddauer des Picos.",
             "value": 600
           },
           {
             "id": "profile",
-            "title": "Profil (leer = Standard)",
+            "title": "Profil",
             "type": "string",
+            "labelWidth": 16,
+            "tooltip": "Leer = Standardprofil; nur a-z, 0-9 und _.",
             "value": ""
           },
           {
             "id": "session_title",
-            "title": "Neue Session: Titel (leer = keine)",
+            "title": "Session-Titel",
             "type": "string",
+            "labelWidth": 16,
+            "tooltip": "Legt vor den Starts eine neue Session an; leer = keine Session.",
             "value": ""
           },
           {
             "id": "session_variety",
-            "title": "Neue Session: Art",
+            "title": "Session-Art",
             "type": "select",
+            "labelWidth": 16,
+            "tooltip": "Gilt für alle Messreihen der neuen Session.",
             "optionsSource": "Custom",
             "options": [
               {
@@ -165,10 +179,10 @@
         "uid": "rohdaten"
       },
       "gridPos": {
-        "x": 9,
+        "x": 8,
         "y": 0,
-        "w": 15,
-        "h": 7
+        "w": 16,
+        "h": 11
       },
       "targets": [
         {
@@ -180,13 +194,14 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT\n  coalesce(d.device_name, d.device_id) AS \"Pico\",\n  d.device_id AS \"device_id\",\n  d.status AS \"Status\",\n  d.status_since AS \"seit\",\n  r.run_id AS \"Messreihe\",\n  r.effective_state AS \"Zustand\",\n  r.created_at AS \"Messreihe seit\",\n  a.result AS \"letztes Ack\",\n  a.ts_received AS \"Ack um\"\nFROM devices_current d\nLEFT JOIN LATERAL (\n  SELECT run_id, effective_state, created_at FROM runs_current\n  WHERE device_id = d.device_id ORDER BY run_id DESC LIMIT 1\n) r ON true\nLEFT JOIN LATERAL (\n  SELECT result, ts_received FROM command_acks\n  WHERE device_id = d.device_id ORDER BY ts_received DESC LIMIT 1\n) a ON true\nORDER BY 1"
+          "rawSql": "SELECT\n  coalesce(d.device_name, d.device_id) AS \"Pico\",\n  d.status AS \"Status\",\n  r.run_id AS \"Messreihe\",\n  r.effective_state AS \"Zustand\",\n  r.created_at AS \"Messreihe seit\",\n  a.result AS \"letztes Ack\",\n  d.device_id AS \"device_id\"\nFROM devices_current d\nLEFT JOIN LATERAL (\n  SELECT run_id, effective_state, created_at FROM runs_current\n  WHERE device_id = d.device_id ORDER BY run_id DESC LIMIT 1\n) r ON true\nLEFT JOIN LATERAL (\n  SELECT result, ts_received FROM command_acks\n  WHERE device_id = d.device_id ORDER BY ts_received DESC LIMIT 1\n) a ON true\nORDER BY 1"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "custom": {
             "align": "auto",
+            "minWidth": 80,
             "cellOptions": {
               "type": "auto"
             }
@@ -329,10 +344,10 @@
         "uid": "rohdaten"
       },
       "gridPos": {
-        "x": 9,
-        "y": 7,
-        "w": 15,
-        "h": 11
+        "x": 0,
+        "y": 11,
+        "w": 24,
+        "h": 12
       },
       "targets": [
         {
@@ -351,6 +366,7 @@
         "defaults": {
           "custom": {
             "align": "auto",
+            "minWidth": 80,
             "cellOptions": {
               "type": "auto"
             }
