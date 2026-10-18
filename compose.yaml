@@ -87,6 +87,30 @@ services:
       timeout: 5s
       retries: 5
 
+  chrony:
+    # Zeitserver für die Picos (docs/adr/0010-zeitserver.md). chronyd mit -x stellt die
+    # Uhr der Docker-VM nicht, liefert aber die gegen NTP_UPSTREAM korrigierte Zeit aus;
+    # ohne Internet die Uhr des Hosts als Stratum 10. Der Host darf währenddessen nicht
+    # schlafen: Die VM-Uhr steht im Ruhezustand, danach wäre die Zeit kurz falsch.
+    build: infra/chrony
+    restart: unless-stopped
+    logging: *logging
+    command: ["/bin/sh", "/etc/chrony/start.sh"]
+    environment:
+      NTP_UPSTREAM: ${NTP_UPSTREAM:-ptbtime1.ptb.de ptbtime2.ptb.de ptbtime3.ptb.de}
+    ports:
+      - "123:123/udp"
+    volumes:
+      - ./infra/chrony/chrony.conf:/etc/chrony/chrony.conf:ro
+      - ./infra/chrony/start.sh:/etc/chrony/start.sh:ro
+      - chrony-data:/var/lib/chrony
+    healthcheck:
+      # Antwortet chronyd? Sagt nichts darüber, ob es mit dem Internet abgeglichen ist.
+      test: ["CMD", "chronyc", "-n", "tracking"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   db-raw:
     image: timescale/timescaledb:2.30.1-pg18
     restart: unless-stopped
@@ -232,6 +256,7 @@ services:
       - ./data/exports:/data/exports
 
 volumes:
+  chrony-data:
   mosquitto-data:
   db-raw-data:
   db-results-data:

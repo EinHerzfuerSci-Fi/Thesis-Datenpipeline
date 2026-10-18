@@ -1,0 +1,55 @@
+# Alarmregeln zur Zeit der Picos (ADR 0010, Dashboard „Zeitsynchronisation“). Ohne
+# Kontaktpunkt erscheinen die Alarme nur in Grafana (Alerting → Alert rules).
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: "picos-zeit"
+    folder: "Thesis"
+    interval: "1m"
+    rules:
+      - uid: "pico-ohne-sync"
+        title: "Pico ohne Zeitsynchronisation"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "rohdaten"
+            model:
+              refId: "A"
+              # Je Pico, der in den letzten 15 min Telemetrie per MQTT geschickt hat (sonst
+              # greift „Pico offline“): Zeit seit der letzten Synchronisation laut
+              # tele.ntp.last_up, bis jetzt hochgerechnet; nie synchronisiert = seit dem
+              # Boot. Ein Alarm je device_id (Label).
+              rawSql: "SELECT device_id,\n       (uptime_ms - coalesce(ntp_last_up_ms, 0)) / 1000.0\n         + extract(epoch FROM now() - ts_received) AS seit_sync_s\nFROM (\n  SELECT DISTINCT ON (device_id) device_id, uptime_ms, ntp_last_up_ms, ts_received\n  FROM telemetry\n  WHERE source = 'mqtt'\n    AND ts_device > now() - interval '1 day'\n    AND ts_received > now() - interval '15 minutes'\n  ORDER BY device_id, ts_received DESC\n) t"
+              format: "table"
+              rawQuery: true
+              editorMode: "code"
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                # 45 min = 1,5 × das längste vorgesehene Intervall (10–30 min,
+                # architecture.md §4.2).
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 2700
+        dashboardUid: "zeitsynchronisation"
+        panelId: 4
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "5m"
+        annotations:
+          summary: "Pico {{ $labels.device_id }} seit über 45 min ohne NTP-Synchronisation (oder in diesem Boot nie synchronisiert, ts = null)."
+        labels:
+          bereich: "picos"

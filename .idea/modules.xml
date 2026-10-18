@@ -2,6 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
+      <module fileurl="file://$PROJECT_DIR$/.idea/datenspec.iml" filepath="$PROJECT_DIR$/.idea/datenspec.iml" />
       <module fileurl="file://$PROJECT_DIR$/.idea/picosim.iml" filepath="$PROJECT_DIR$/.idea/picosim.iml" />
       <module fileurl="file://$PROJECT_DIR$/.idea/thesis-datenpipeline.iml" filepath="$PROJECT_DIR$/.idea/thesis-datenpipeline.iml" />
     </modules>

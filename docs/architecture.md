@@ -143,7 +143,8 @@ Die Topics sind in `datenspec.topics` (`TOPICS`) definiert (eine Quelle für die
 
 Die interne RTC des Picos verliert beim Stromausfall die Zeit, und der Quarz driftet. Deshalb:
 
-- **Lokaler NTP-Server** (chrony) direkt auf dem Pipeline-Host, nicht im Container. Die Picos brauchen kein Internet.
+- **Lokaler NTP-Server** (chrony) **(angepasst durch ADR 0010)** als Compose-Dienst `chrony` auf UDP 123 des Pipeline-Hosts ([ADR 0010](adr/0010-zeitserver.md)). Er gleicht sich optional mit dem Internet ab (`NTP_UPSTREAM`, Standard die Server der PTB) und rechnet dabei die Abweichung der Docker-VM-Uhr heraus (`chronyd -x`); ohne Internet antwortet er mit der Uhr des Hosts als Stratum 10. Die Picos brauchen kein Internet.
+- **Der Host schläft während Messungen nicht** (ADR 0010, D): Im Ruhezustand steht die Uhr der Docker-VM, danach lieferte der Zeitserver im Test 13 s lang eine um 26 s falsche Zeit als synchronisiert aus.
 - Der Pico synchronisiert beim Boot und danach periodisch, etwa alle 10–30 Minuten.
 - Einen eigenen Sync-Datensatz gibt es nicht. `tele.ntp` meldet `last_up` (Uptime der letzten erfolgreichen Synchronisation) und `last_corr` (dabei angewendete Korrektur), per MQTT und auf der SD-Karte.
 - Eine Messreihe startet möglichst nach erfolgreicher Synchronisation, ist aber auch ohne erlaubt.
@@ -370,7 +371,7 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 2. Messreihe live, filterbar nach `device_id` und `run_id`
 3. Auswertung: Ergebnisse pro Messreihe, Vergleich MQTT ↔ SD
 4. Pipeline-Gesundheit: Durchsatz, Fehler, Latenzen, Log-Meldungen je Level, Verbindungen des Ingestors (`ingest_connections`); umgesetzt als `infra/grafana/dashboards/pipeline-gesundheit.json` (ADR 0005, C1)
-5. Zeitsynchronisation: Drift pro Pico aus `tele.ntp.last_corr`
+5. Zeitsynchronisation: Stand je Pico (letzte Synchronisation, Zeit seit Sync, Latenz, Anteil geschätzter Zeitstempel), Verlauf der Zeit seit Sync, Korrektur und Drift je Synchronisation aus `tele.ntp` (Drift = −`last_corr` / Abstand der Synchronisationen, positiv = Uhr läuft vor), Latenz Empfang − Gerätezeit, Zeitanker je Boot mit ihrem Fehler, `clock_corrections_current`; umgesetzt als `infra/grafana/dashboards/zeitsynchronisation.json` (**ADR 0010**), nur aus der Rohdaten-DB, Filter Pico und Quelle
 
 **Annotationen:** Die Tabelle `annotations` wird per SQL-Abfrage als Markierung in Zeitreihen-Diagrammen angezeigt. Die korrigierte Zeit ist über die View mit `clock_corrections` abrufbar.
 
@@ -385,6 +386,7 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | Fehler in einem Pipeline-Dienst (**ADR 0004**) | Pipeline-Dienste | Zuwachs von `pipeline_log_messages_total` mit `level` = `ERROR` bzw. `CRITICAL` |
 | Verzug der Verarbeitung (**ADR 0005**) | Pipeline | `processing_backlog` per SQL **und** `pipeline_processing_backlog_oldest_seconds`, getrennt nach `source` (MQTT > 2 min, SD > 30 min, Startwerte) |
 | Verarbeitung angehalten (**ADR 0005**) | `processor` | `pipeline_processing_halted` = 1 |
+| Pico ohne Zeitsynchronisation (**ADR 0010**) | Pipeline | je Pico mit MQTT-Telemetrie der letzten 15 min: Zeit seit `tele.ntp.last_up` (nie synchronisiert = seit dem Boot) > 45 min, 5 min lang; `infra/grafana/provisioning/alerting/zeit.yaml` |
 
 ## 8. Betrieb
 
@@ -393,6 +395,7 @@ Der gesamte Stack läuft mit Docker Compose:
 | Service | Aufgabe |
 |---|---|
 | `mosquitto` | MQTT-Broker |
+| `chrony` | NTP-Server für die Picos (**ADR 0010**) |
 | `db-raw` | Rohdaten-DB (TimescaleDB) |
 | `db-results` | Ergebnis-DB (PostgreSQL) |
 | `migrate` | wendet die Migrationen an, läuft einmal vor den Pipeline-Services |
@@ -404,7 +407,7 @@ Der gesamte Stack läuft mit Docker Compose:
 | `prometheus` | Metriken der Services, Aufbewahrung 90 Tage (ADR 0005) |
 
 - Ingestor, Importer, Verarbeitung und Auswertung nutzen dasselbe Image mit unterschiedlichem Startbefehl.
-- chrony läuft direkt auf dem Host.
+- **(angepasst durch ADR 0010)** chrony läuft als Compose-Dienst mit eigenem kleinen Image aus `infra/chrony/` (Alpine + chrony); Konfiguration und Startskript sind eingebunden wie bei Mosquitto. Während Messungen darf der Host nicht schlafen.
 - Grafana-Dashboards und Datasources werden per Provisioning aus dem Repo geladen.
 - Zugangsdaten stehen in `.env` (nicht im Git), eine Vorlage in `.env.example`.
 - **(angepasst durch ADR 0004)** Konfiguration in drei Teilen: Einstellungen der Pipeline (u. a. `LOG_LEVEL`, `LOG_LEVEL_LIBS`) als Konstanten in `src/pipeline/common/config/pipeline.py` (Änderung erfordert einen neuen Build); Netzwerk (alle Hosts und Ports, `METRICS_PORT`, `config/network.py`) und DB-Zugangsdaten (`config/db.py`) getrennt als Umgebungsvariablen ([ADR 0004, E2](adr/0004-logging.md#e2-konfiguration)).
@@ -417,7 +420,7 @@ Der gesamte Stack läuft mit Docker Compose:
 | Befehl | macht |
 |---|---|
 | `build` | Image bauen; holt vorher das Submodul `external/Thesis-Datenspec`, falls es fehlt (Warnung, wenn es nicht auf dem festgehaltenen Commit steht), setzt `GIT_COMMIT` aus `git describe --always --dirty` (Bauen mit offenen Änderungen erlaubt, Version trägt dann `-dirty`) |
-| `up` | Passwortdatei des Brokers aus `.env` erzeugen (außer bei `MQTT_AUTH=off`), Infrastruktur starten (DBs, Broker, Grafana, Prometheus) und auf `healthy` warten |
+| `up` | Passwortdatei des Brokers aus `.env` erzeugen (außer bei `MQTT_AUTH=off`), Infrastruktur starten (DBs, Broker, Zeitserver, Grafana, Prometheus) und auf `healthy` warten |
 | `mqtt-users` | Benutzer des Brokers aus `.env` übernehmen (`data/mqtt/passwd`), laufenden Broker neu starten ([ADR 0007](adr/0007-mqtt-zugriff.md)) |
 | `migrate` | `migrate` im Container ausführen |
 | `down` | alle Container stoppen und entfernen, Volumes bleiben |
@@ -481,6 +484,7 @@ Jeder Dienst hat eine eigene Rolle mit eigenen Zugangsdaten. Die Unveränderlich
 - MQTT-Ingest: [ADR 0006](adr/0006-mqtt-ingest.md), Umsetzung nach [Plan](plan-mqtt-ingest.md)
 - Verarbeitung: [ADR 0009](adr/0009-processor.md#offene-punkte), Umsetzung nach [Plan](plan-processor.md)
 - Zugriffsschutz des Brokers: siehe [ADR 0007](adr/0007-mqtt-zugriff.md#offene-punkte)
+- Zeitserver: siehe [ADR 0010](adr/0010-zeitserver.md#offene-punkte)
 - Datenbankschema der Ergebnis-DB ausarbeiten, inkl. Umrechnung der TCS3448-Rohcounts
 - Rollen der Ergebnis-DB festlegen; bis dahin melden sich Dienste und Grafana dort als Superuser an
 - Integrationstest für `pipeline.migrate`

@@ -124,7 +124,7 @@ def write_mqtt_passwd() -> bool:
 
 @app.command()
 def up() -> None:
-    """Infrastruktur starten: Datenbanken, Broker, Grafana, Prometheus.
+    """Infrastruktur starten: Datenbanken, Broker, Zeitserver, Grafana, Prometheus.
 
     Erzeugt vorher die Passwortdatei des Brokers aus .env (außer bei MQTT_AUTH=off).
     """

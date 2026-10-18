@@ -1,0 +1,801 @@
+{
+  "uid": "zeitsynchronisation",
+  "title": "Zeitsynchronisation",
+  "description": "Zeit der Picos (NTP-Synchronisation, Drift, geschätzte Zeitstempel) und Zeitbasis der Pipeline aus der Rohdaten-DB (architecture.md §4.2, ADR 0010).",
+  "tags": [
+    "picos",
+    "zeit"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "1m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "device",
+        "label": "Pico",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "rohdaten"
+        },
+        "query": "SELECT device_id AS __value, coalesce(device_name, device_id) AS __text\nFROM devices_current ORDER BY 2",
+        "definition": "SELECT device_id AS __value, coalesce(device_name, device_id) AS __text FROM devices_current ORDER BY 2",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 0
+      },
+      {
+        "name": "source",
+        "label": "Quelle",
+        "type": "custom",
+        "query": "mqtt,sd",
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "selected": true,
+          "text": "mqtt",
+          "value": "mqtt"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "mqtt",
+            "value": "mqtt"
+          },
+          {
+            "selected": false,
+            "text": "sd",
+            "value": "sd"
+          }
+        ]
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Stand je Pico (MQTT, letzter Telemetrie-Snapshot im Zeitraum)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "table",
+      "title": "Synchronisation je Pico",
+      "description": "Letzter tele-Datensatz per MQTT je Pico. „Seit Sync“: Zeit seit der letzten erfolgreichen NTP-Synchronisation (tele.ntp.last_up), hochgerechnet bis jetzt; leer = in diesem Boot nie synchronisiert (ts = null). Alarm ab 45 min. „Latenz“: Empfang − Gerätezeit dieses Snapshots; ts ist auf ganze Sekunden abgerundet, im Mittel +0,5 s. „Geschätzt“: Anteil der Messwerte im Zeitraum mit geschätzter Zeit (ts_quality = estimated).",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 24,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  coalesce(d.device_name, t.device_id) AS \"Pico\",\n  t.device_id AS \"device_id\",\n  t.boot_id AS \"Boot\",\n  t.ts_received AS \"Letzte Telemetrie\",\n  t.ts_quality AS \"Zeit\",\n  CASE WHEN t.ntp_last_up_ms IS NOT NULL\n       THEN t.ts_device - (t.uptime_ms - t.ntp_last_up_ms) * interval '1 millisecond'\n  END AS \"Letzte Synchronisation\",\n  CASE WHEN t.ntp_last_up_ms IS NOT NULL\n       THEN (t.uptime_ms - t.ntp_last_up_ms) / 1000.0 + extract(epoch FROM now() - t.ts_received)\n  END AS \"Seit Sync\",\n  CASE WHEN t.ts_quality = 'synced'\n       THEN extract(epoch FROM t.ts_received - t.ts_device)\n  END AS \"Latenz\",\n  e.anteil AS \"Geschätzt (Zeitraum)\"\nFROM (\n  SELECT DISTINCT ON (device_id) *\n  FROM telemetry\n  WHERE source = 'mqtt' AND $__timeFilter(ts_device) AND device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  ORDER BY device_id, ts_received DESC\n) t\nLEFT JOIN devices_current d USING (device_id)\nLEFT JOIN LATERAL (\n  SELECT avg((m.ts_quality = 'estimated')::int) AS anteil\n  FROM measurements m\n  WHERE m.device_id = t.device_id AND m.source = 'mqtt' AND $__timeFilter(m.ts_device)\n) e ON true\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Seit Sync"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 1800
+                    },
+                    {
+                      "color": "red",
+                      "value": 2700
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "noValue",
+                "value": "nie"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zeit"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "synced": {
+                        "text": "synchron",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "estimated": {
+                        "text": "geschätzt",
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Latenz"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Geschätzt (Zeitraum)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Letzte Synchronisation"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "nie"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "row",
+      "title": "Synchronisation der Picos",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 4,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Zeit seit letzter Synchronisation",
+      "description": "up − tele.ntp.last_up je Telemetrie-Snapshot: steigt zwischen zwei Synchronisationen an und fällt bei jeder auf 0. Ein Sägezahn ohne Abfall = Synchronisation bleibt aus; ohne Synchronisation in diesem Boot zählt die Zeit seit dem Boot. Gestrichelt: Alarm (45 min).",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  t.ts_device AS \"time\",\n  coalesce(d.device_name, t.device_id) AS metric,\n  (t.uptime_ms - coalesce(t.ntp_last_up_ms, 0)) / 1000.0 AS value\nFROM telemetry t\nLEFT JOIN devices_current d USING (device_id)\nWHERE t.source = '$source' AND $__timeFilter(t.ts_device) AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "pointSize": 4,
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 2700
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Korrektur je Synchronisation",
+      "description": "tele.ntp.last_corr: um wie viel die Uhr des Picos bei der Synchronisation gestellt wurde (C_neu − C_alt); positiv = sie ging nach. Ein Punkt je Synchronisation, gezeichnet zu ihrem Zeitpunkt. Die erste Synchronisation eines Boots fehlt (Sprung vom Startwert der RTC).",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH syncs AS (\n  SELECT DISTINCT ON (t.device_id, t.boot_id, t.ntp_last_up_ms)\n    t.device_id, t.boot_id, t.ntp_last_up_ms, t.ntp_last_corr_ms,\n    t.ts_device - (t.uptime_ms - t.ntp_last_up_ms) * interval '1 millisecond' AS synced_at\n  FROM telemetry t\n  WHERE t.source = '$source' AND $__timeFilter(t.ts_device) AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[]) AND t.ntp_last_up_ms IS NOT NULL\n  ORDER BY t.device_id, t.boot_id, t.ntp_last_up_ms, t.ts_device\n),\npaired AS (\n  SELECT s.*,\n    lag(s.ntp_last_up_ms) OVER (PARTITION BY s.device_id, s.boot_id ORDER BY s.ntp_last_up_ms)\n      AS prev_up_ms\n  FROM syncs s\n)\nSELECT\n  p.synced_at AS \"time\",\n  coalesce(d.device_name, p.device_id) AS metric,\n  p.ntp_last_corr_ms AS value\nFROM paired p\nLEFT JOIN devices_current d USING (device_id)\nWHERE p.prev_up_ms IS NOT NULL\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "drawStyle": "points",
+            "pointSize": 6,
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "always",
+            "spanNulls": false
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Drift zwischen zwei Synchronisationen",
+      "description": "Gangabweichung der Pico-Uhr: −Korrektur / Abstand der beiden Synchronisationen (in up). Positiv = die Uhr läuft vor (Vorzeichen wie drift_ppm im Simulator). Streuung bei kurzen Abständen kommt vom Fehler der Synchronisation selbst (einige ms).",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH syncs AS (\n  SELECT DISTINCT ON (t.device_id, t.boot_id, t.ntp_last_up_ms)\n    t.device_id, t.boot_id, t.ntp_last_up_ms, t.ntp_last_corr_ms,\n    t.ts_device - (t.uptime_ms - t.ntp_last_up_ms) * interval '1 millisecond' AS synced_at\n  FROM telemetry t\n  WHERE t.source = '$source' AND $__timeFilter(t.ts_device) AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[]) AND t.ntp_last_up_ms IS NOT NULL\n  ORDER BY t.device_id, t.boot_id, t.ntp_last_up_ms, t.ts_device\n),\npaired AS (\n  SELECT s.*,\n    lag(s.ntp_last_up_ms) OVER (PARTITION BY s.device_id, s.boot_id ORDER BY s.ntp_last_up_ms)\n      AS prev_up_ms\n  FROM syncs s\n)\nSELECT\n  p.synced_at AS \"time\",\n  coalesce(d.device_name, p.device_id) AS metric,\n  -p.ntp_last_corr_ms / (p.ntp_last_up_ms - p.prev_up_ms) * 1e6 AS value\nFROM paired p\nLEFT JOIN devices_current d USING (device_id)\nWHERE p.prev_up_ms IS NOT NULL\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ppm",
+          "custom": {
+            "drawStyle": "points",
+            "pointSize": 6,
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "always",
+            "spanNulls": false
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Anteil geschätzter Zeitstempel (Messwerte)",
+      "description": "Anteil der Messwerte je Intervall mit ts = null, deren Zeit die Pipeline aus dem Zeitanker des Boots schätzt (ts_quality = estimated). Sollte nach der ersten Synchronisation eines Boots 0 sein.",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  $__timeGroupAlias(m.ts_device, $__interval),\n  coalesce(d.device_name, m.device_id) AS metric,\n  avg((m.ts_quality = 'estimated')::int) AS value\nFROM measurements m\nLEFT JOIN devices_current d USING (device_id)\nWHERE m.source = '$source' AND $__timeFilter(m.ts_device) AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "pointSize": 4,
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "Zeitbasis der Pipeline",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 9,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Latenz Empfang − Gerätezeit (MQTT, Median)",
+      "description": "ts_received − ts_device der Messwerte mit synchroner Zeit, Median je Intervall. Enthält die Übertragung und das Abrunden von ts auf ganze Sekunden (im Mittel +0,5 s). Negative Werte = Pico-Uhr geht vor; große Werte = gepufferte Nachrichten nach einer Unterbrechung.",
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  $__timeGroupAlias(m.ts_device, $__interval),\n  coalesce(d.device_name, m.device_id) AS metric,\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM m.ts_received - m.ts_device))\n    AS value\nFROM measurements m\nLEFT JOIN devices_current d USING (device_id)\nWHERE m.source = 'mqtt' AND m.ts_quality = 'synced' AND $__timeFilter(m.ts_device)\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "pointSize": 4,
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "table",
+      "title": "Zeitanker je Boot",
+      "description": "boots.ts_anchor = ts_received − up der ersten verarbeiteten Nachricht eines Boots; daraus schätzt die Pipeline die Zeit, solange ts = null ist. „Ankerfehler“: Median von ts − (Anker + up) über die Telemetrie mit synchroner Zeit, also wie weit die Schätzung daneben läge (enthält −0,5 s aus dem Abrunden von ts). „Synchron“/„Geschätzt“: Zahl der Telemetrie-Datensätze je Art. Bei SD-Zeilen ist der Anker der Importzeitpunkt.",
+      "gridPos": {
+        "x": 12,
+        "y": 25,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  coalesce(d.device_name, b.device_id) AS \"Pico\",\n  b.boot_id AS \"Boot\",\n  b.ts_anchor AS \"Zeitanker\",\n  percentile_cont(0.5) WITHIN GROUP (\n    ORDER BY extract(epoch FROM t.ts_device_reported - b.ts_anchor) - t.uptime_ms / 1000.0\n  ) AS \"Ankerfehler\",\n  count(t.*) FILTER (WHERE t.ts_quality = 'synced') AS \"Synchron\",\n  count(t.*) FILTER (WHERE t.ts_quality = 'estimated') AS \"Geschätzt\"\nFROM boots b\nLEFT JOIN telemetry t\n  ON t.device_id = b.device_id AND t.boot_id = b.boot_id AND t.source = '$source'\nLEFT JOIN devices_current d ON d.device_id = b.device_id\nWHERE $__timeFilter(b.created_at) AND b.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nGROUP BY b.device_id, b.boot_id, d.device_name\nORDER BY b.created_at DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Ankerfehler"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 11,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "table",
+      "title": "Zeitkorrekturen der Auswertung (clock_corrections_current)",
+      "description": "Neueste Version der Zeitkorrektur je Boot und Abschnitt, berechnet von der Auswertung (architecture.md §4.2): Wall-Clock = up + C (+ Drift). „Zeit bei up = 0“ ist C. Leer, solange der evaluator fehlt.",
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  coalesce(d.device_name, c.device_id) AS \"Pico\",\n  c.boot_id AS \"Boot\",\n  c.correction_version AS \"Version\",\n  c.up_from_ms / 1000.0 AS \"ab up\",\n  c.up_to_ms / 1000.0 AS \"bis up\",\n  c.offset_ms AS \"Zeit bei up = 0\",\n  c.drift_ppm AS \"Drift\",\n  c.uncertainty_ms AS \"Unsicherheit\",\n  c.analysis_version AS \"Analyse\",\n  c.computed_at AS \"Berechnet\"\nFROM clock_corrections_current c\nLEFT JOIN devices_current d USING (device_id)\nWHERE c.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nORDER BY c.computed_at DESC, 1, 2, 4\nLIMIT 200"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "noch keine Zeitkorrekturen"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ab up"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "bis up"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zeit bei up = 0"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Drift"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ppm"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Unsicherheit"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    }
+  ]
+}

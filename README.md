@@ -83,8 +83,8 @@ uv run tools/dev.py up
 uv run tools/dev.py migrate
 ```
 
-`up` startet Datenbanken, Broker, Grafana und Prometheus. Die Pipeline-Dienste (Profil
-`pipeline`) startet `up` nicht; umgesetzt ist bisher der MQTT-Ingestor (siehe unten).
+`up` startet Datenbanken, Broker, Zeitserver, Grafana und Prometheus. Die Pipeline-Dienste
+(Profil `pipeline`) startet `up` nicht; umgesetzt ist bisher der MQTT-Ingestor (siehe unten).
 
 | Dienst | Adresse |
 |---|---|
@@ -93,6 +93,7 @@ uv run tools/dev.py migrate
 | Rohdaten-DB | `localhost:5432` |
 | Ergebnis-DB | `localhost:5433` |
 | MQTT-Broker | `localhost:1883` |
+| Zeitserver (NTP) | UDP `123`, für die Picos über die IP des Hosts im Messnetz |
 
 ### MQTT-Ingestor
 
@@ -179,6 +180,30 @@ Der Simulator (`picosim`) meldet sich ohne Zugangsdaten an. Für Läufe gegen de
 Stack `MQTT_AUTH=off` in `.env` setzen und `uv run tools/dev.py up`; Broker und Ingestor
 warnen dann im Log, dass jedes Gerät im Netz alles darf.
 
+### Zeitserver für die Picos
+
+Der Dienst `chrony` beantwortet NTP-Anfragen auf UDP 123 ([ADR 0010](docs/adr/0010-zeitserver.md)).
+In die Firmware gehört die IP des Hosts im Messnetz (MicroPython kennt kein `.local`); der
+Host braucht dort also eine feste Adresse.
+
+- **Quellen:** `NTP_UPSTREAM` in `.env`, Standard die Server der PTB; `off` ohne
+  Internet. Ohne erreichbare Quelle antwortet er mit der Uhr des Hosts als Stratum 10,
+  ebenso rund eine Minute nach jedem Start.
+- **Zustand:** `docker compose exec chrony chronyc tracking` (Stratum 2–3 = mit dem
+  Internet abgeglichen, 10 = Uhr des Hosts; „System time“ = Abweichung der Docker-VM)
+  und `chronyc sources`.
+- Nach einer Änderung an `infra/chrony/Dockerfile`: `docker compose build chrony`.
+
+**Während Messungen darf der Host nicht schlafen.** Im Ruhezustand steht die Uhr der
+Docker-VM; danach lieferte der Zeitserver im Test kurz eine um 26 s falsche Zeit als
+gültig aus. Unter macOS am Netzteil z. B. für die Dauer der Messung in einem Terminal:
+
+```bash
+caffeinate -is
+```
+
+Zugeklappt schläft ein MacBook ohne externen Bildschirm trotzdem.
+
 ### Alle Befehle
 
 | Befehl | macht |
@@ -207,4 +232,5 @@ docker compose logs -f --no-log-prefix ingestor
 Konzept: [`docs/adr/0004-logging.md`](docs/adr/0004-logging.md), Metriken und Alarme:
 [`docs/adr/0005-metriken.md`](docs/adr/0005-metriken.md), MQTT-Ingest:
 [`docs/adr/0006-mqtt-ingest.md`](docs/adr/0006-mqtt-ingest.md), Zugriffsschutz des Brokers:
-[`docs/adr/0007-mqtt-zugriff.md`](docs/adr/0007-mqtt-zugriff.md).
+[`docs/adr/0007-mqtt-zugriff.md`](docs/adr/0007-mqtt-zugriff.md), Zeitserver:
+[`docs/adr/0010-zeitserver.md`](docs/adr/0010-zeitserver.md).

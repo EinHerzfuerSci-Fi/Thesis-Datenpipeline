@@ -1,9 +1,10 @@
-"""Container für Integrationstests: TimescaleDB und Mosquitto, Hilfen dazu.
+"""Container für Integrationstests: TimescaleDB, Mosquitto und chrony, Hilfen dazu.
 
 Die Fixtures stehen in ``conftest.py``.
 """
 
 import socket
+import struct
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -159,4 +160,82 @@ def start_broker(
             container = container.with_volume_mapping(
                 str(auth_dir), "/mosquitto/auth", "ro"
             )
+    return container, port
+
+
+# Zeitserver (docs/adr/0010-zeitserver.md)
+
+CHRONY_IMAGE = "thesis-chrony-test"
+NTP_EPOCH = 2_208_988_800  # Sekunden von 1900 (NTP) bis 1970 (Unix)
+
+
+@dataclass(frozen=True)
+class NtpAnswer:
+    leap: int
+    """Leap-Indicator; 3 = Server nicht synchronisiert."""
+    stratum: int
+    offset_s: float
+    """Versatz der Serverzeit zur Uhr des Testrechners."""
+
+
+def ntp_query(host: str, port: int, timeout: float = 1.0) -> NtpAnswer:
+    """SNTP-Abfrage wie ein Pico (RFC 4330): Version 4, Modus Client."""
+
+    def to_seconds(raw: bytes) -> float:
+        sec, frac = struct.unpack("!II", raw)
+        return sec - NTP_EPOCH + frac / 2**32
+
+    request = bytearray(48)
+    request[0] = (4 << 3) | 3
+    t1 = time.time()
+    request[40:48] = struct.pack("!II", int(t1) + NTP_EPOCH, int((t1 % 1) * 2**32))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(timeout)
+        sock.sendto(request, (host, port))
+        data = sock.recv(512)
+    t4 = time.time()
+    t2, t3 = to_seconds(data[32:40]), to_seconds(data[40:48])
+    return NtpAnswer(
+        leap=data[0] >> 6, stratum=data[1], offset_s=((t2 - t1) + (t3 - t4)) / 2
+    )
+
+
+def wait_for_ntp(host: str, port: int) -> NtpAnswer:
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            return ntp_query(host, port)
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+
+
+def free_udp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def build_chrony_image() -> None:
+    """Image aus ``infra/chrony`` bauen; bleibt liegen, damit Läufe den Cache nutzen."""
+    from testcontainers.core.image import DockerImage
+
+    DockerImage(REPO / "infra" / "chrony", tag=CHRONY_IMAGE, clean_up=False).build()
+
+
+def start_chrony(upstream: str) -> tuple[Any, int]:
+    """chrony-Container wie in ``compose.yaml``, auf einem freien UDP-Port."""
+    from testcontainers.core.container import DockerContainer
+
+    port = free_udp_port()
+    chrony = REPO / "infra" / "chrony"
+    container = (
+        DockerContainer(CHRONY_IMAGE)
+        .with_volume_mapping(str(chrony / "chrony.conf"), "/etc/chrony/chrony.conf", "ro")
+        .with_volume_mapping(str(chrony / "start.sh"), "/etc/chrony/start.sh", "ro")
+        .with_env("NTP_UPSTREAM", upstream)
+        .with_bind_ports("123/udp", port)
+        .with_command("/bin/sh /etc/chrony/start.sh")
+    )
     return container, port
