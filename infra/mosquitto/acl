@@ -6,7 +6,7 @@
 
 # Picos: Benutzername = device_id (16 Hex-Zeichen). Jeder Pico schreibt nur unter seiner
 # eigenen ID und liest nur seine Befehle. pattern-Zeilen gelten für alle Benutzer; für
-# ingestor, laptop und healthcheck ergeben sie nur Topics, die niemand liest.
+# ingestor, laptop, cmd-bridge und healthcheck ergeben sie nur Topics, die niemand liest.
 pattern write thesis/%u/data
 pattern write thesis/%u/tele
 pattern write thesis/%u/err
@@ -31,6 +31,14 @@ topic write thesis/laptop/session
 topic write thesis/laptop/annotation
 topic write thesis/laptop/tag
 topic read thesis/#
+
+# Befehls-Bridge (docs/adr/0011-befehls-bridge.md): Befehle an einzelne Picos und neue
+# Sessions (H). + passt auch auf all; deny schließt thesis/all/cmd aus (gewinnt unabhängig
+# von der Reihenfolge, am Broker geprüft). Liest nichts.
+user cmd-bridge
+topic deny thesis/all/cmd
+topic write thesis/+/cmd
+topic write thesis/laptop/session
 
 # Healthcheck in compose.yaml: nur die Betriebszeit des Brokers.
 user healthcheck

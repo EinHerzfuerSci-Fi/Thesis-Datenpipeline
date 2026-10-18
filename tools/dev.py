@@ -13,7 +13,12 @@ from typing import Annotated
 
 import typer
 
-from pipeline.common.mqtt_auth import MqttUsersError, hash_password_file, users_from_env
+from pipeline.common.mqtt_auth import (
+    SERVICE_USERS,
+    MqttUsersError,
+    hash_password_file,
+    users_from_env,
+)
 from pipeline.common.version import git_commit
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -114,7 +119,7 @@ def write_mqtt_passwd() -> bool:
     tmp.write_text(content, encoding="utf-8")
     tmp.chmod(0o600)
     tmp.replace(MQTT_PASSWD)
-    picos = sum(1 for user in users if user not in ("ingestor", "laptop", "healthcheck"))
+    picos = sum(1 for user in users if user not in SERVICE_USERS)
     typer.echo(
         f"{MQTT_PASSWD.relative_to(ROOT)}: {len(users)} Benutzer, davon {picos} Picos",
         err=True,

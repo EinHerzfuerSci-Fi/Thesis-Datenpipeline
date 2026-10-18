@@ -30,6 +30,7 @@ MQTT_OTHER_PICO = "aaaaaaaaaaaaaaaa"
 MQTT_PASSWORDS = {
     "ingestor": "ingestor-mqtt-pw",
     "laptop": "laptop-mqtt-pw",
+    "cmd-bridge": "bridge-mqtt-pw",
     "healthcheck": "health-mqtt-pw",
     MQTT_PICO: "pico-mqtt-pw",
     MQTT_OTHER_PICO: "other-pico-mqtt-pw",

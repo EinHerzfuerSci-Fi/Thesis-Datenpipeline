@@ -1,7 +1,7 @@
 # ADR 0011: Befehle aus Grafana über eine HTTP→MQTT-Bridge
 
 Stand: 2026-10-18
-Status: Entwurf; Grundsatz, Auffächerung, „Alle“, Bedienelement und Absicherung entschieden (unter Grafana 13.0.2 geprüft), Offline-Picos (am Broker geprüft), Stopp, HTTP-Status, MQTT-Benutzer, DB-Rolle (ACL am Broker geprüft) und Sessions entschieden; offen sind nur noch Einzelheiten (siehe Ende)
+Status: Entwurf, umgesetzt (2026-10-18); alle Fragen entschieden, HTTP-Bibliothek: FastAPI + uvicorn. Offen sind nur noch Prüfungen im laufenden Stack und der Abgleich mit der Firmware (siehe Ende)
 
 Legt fest, wie Befehle (`cmd`, `act: start`/`stop`) aus einem Grafana-Dashboard an einen oder mehrere Picos gelangen. Grundlage: [`architecture.md`](../architecture.md) §4.1 (Topics), §4.3 (Steuerung vom Laptop, „später kann ein Control-Service mit REST-API dazukommen; das Befehlsformat bleibt gleich“), [ADR 0007](0007-mqtt-zugriff.md) (Benutzer und ACLs), `datenspec.models.laptop` (`CmdStart`, `CmdStop`). Bisher sendet nur der Benutzer `laptop` Befehle; die Laptop-CLI (`src/pipeline/control/`) ist noch leer.
 
@@ -314,20 +314,34 @@ Folgen:
 - **Formular:** Felder „Titel“ und „Art“ (Auswahl der vier Werte) im Start-Formular; leerer Titel bedeutet keine Session. Die Payload-Funktion (G) baut daraus `new_session` oder `null`.
 - **Session ohne Messreihe:** Lehnen alle Picos den Start ab oder antwortet keiner, bleibt eine leere Session zurück. Sie stört die Auswertung nicht, ist aber in Grafana sichtbar.
 
-## Aufbau (Vorschlag)
+## Aufbau (umgesetzt)
 
-- Paket `src/pipeline/cmd_bridge/`, Compose-Dienst `cmd-bridge` auf dem gemeinsamen Pipeline-Image, ohne Host-Port (E).
-- HTTP mit FastAPI + uvicorn (neue Abhängigkeiten) oder ohne Framework mit `http.server` (keine Abhängigkeit, mehr Handarbeit). **Offen.**
-- MQTT-Verbindung mit paho (wie der Ingestor), Konfiguration über `common/config/mqtt.py`, eigene Client-ID.
-- Das Bauen der Befehle (UUID, `ts`, Spec-Modell) als gemeinsamer Code für Bridge und Laptop-CLI, z. B. in `src/pipeline/control/`.
-- Metriken (ADR 0005): gesendete Befehle je `act` und Ergebnis, abgewiesene Anfragen.
-- Tests: Validierung (ungültig → nichts gesendet), Auffächerung (N Geräte → N Publishes mit verschiedenen `cmd_id`), Stopp (laufend, `overdue`, keine Messreihe → `no_active_run`), Status-Codes (C-2), ACL des neuen Benutzers in `test_mqtt_acl.py`.
+| Ort | Inhalt |
+|---|---|
+| `src/pipeline/control/commands.py` | gemeinsam für Bridge und CLI: `new_start`, `new_stop`, `new_session` (UUID, `ts`, Prüfung gegen `CmdStart`/`CmdStop`/`SessionMessage`, leerer Titel abgewiesen), `cmd_topic` (nur `device_id` oder `all`) |
+| `src/pipeline/control/publisher.py` | `CommandPublisher`: paho, MQTT v5, QoS 1, nie retained; Befehle mit `MessageExpiryInterval` = `CMD_EXPIRY_S` (Standard 60), Sessions ohne; wartet auf das PUBACK (höchstens `CMD_PUBLISH_TIMEOUT_S` = 5 s), Reason Code < 128 = gesendet |
+| `src/pipeline/cmd_bridge/` | `service.py` (Ablauf ohne HTTP), `app.py` (FastAPI, nur `POST /commands`, ohne OpenAPI-Seiten), `runs.py` (Abfrage auf `runs_current`, eine Verbindung je Stopp), `metrics.py`, `__main__.py` (uvicorn) |
+| `compose.yaml` | Dienst `cmd-bridge` auf dem Pipeline-Image, ohne Host-Port, HTTP auf `8080`, Metriken auf `8000` (in `prometheus.yml`); Grafana mit `GF_PLUGINS_PREINSTALL_SYNC` und `CMD_BRIDGE_TOKEN` |
+| `infra/mosquitto/acl`, `common/mqtt_auth.py` | Benutzer `cmd-bridge` wie in D-1; Passwort `MQTT_CMD_BRIDGE_PASSWORD` (`-` im Namen wird `_`) |
+| `db/raw/bootstrap.sql`, `007_cmd_bridge.sql`, `migrate` | Rolle `cmd_bridge` wie in D-2, Passwort `RAW_DB_CMD_BRIDGE_PASSWORD` |
+| `infra/grafana/provisioning/datasources/` | Datenquelle `cmd-bridge` (Infinity, Token als `secureJsonData`, `allowedHosts`) |
+| `infra/grafana/dashboards/befehle.json` | Dashboard „Befehle“: Formular (G, H), Tabelle „Picos“ (Status, jüngste Messreihe, letztes Ack), Tabelle „Befehle und Acks“ (`wartet` bis 90 s, dann `kein Ack`) |
+
+Metriken (ADR 0005): `pipeline_cmd_requests_total{status}` (HTTP-Status), `pipeline_cmd_commands_total{act, result}` (`sent`, `no_active_run`, `error`), `pipeline_cmd_sessions_total{result}`, `pipeline_cmd_mqtt_connected`.
+
+Einzelheiten, die beim Umsetzen festgelegt wurden:
+
+- **Antwort je Gerät** zusätzlich mit `reason` (bei `error` der Grund, sonst `null`). Fehlerantworten (`400`/`401`/`503`) als `{"error": …, "details": […]}`; `details` nennt Feld und Regel, nie den eingegebenen Wert.
+- **Strenge Prüfung:** unbekannte Felder, doppelte Geräte, `dur` als Text oder Kommazahl, `profile: ""` und bei `stop` gesetzte `dur`/`profile`/`new_session` sind `400`. Leere Felder macht die Payload-Funktion des Formulars zu `null`.
+- **Token** mindestens 16 Zeichen (`CMD_BRIDGE_TOKEN`), Vergleich mit `hmac.compare_digest`. Der Body wird erst nach dem Token gelesen: ohne gültiges Token immer `401`, nie `400`.
+- **Beenden:** uvicorn fängt SIGTERM, beendet laufende Anfragen und trennt dann vom Broker; Exit-Code 0 wie bei den übrigen Diensten.
+- **Kein PUBACK** innerhalb von 5 s oder Verbindungsabbruch mitten im Auffächern → `error` für dieses Gerät. paho behält eine solche Nachricht und sendet sie nach dem Wiederverbinden erneut; die Message Expiry zählt erst ab dem Broker. Ein Befehl mit `error` kann also doch noch ankommen (Teilerfolg, C-2: selten); das zeigt die Ack-Tabelle.
+- **Dashboard ohne automatische Aktualisierung:** Ob sie ein halb ausgefülltes Formular zurücksetzt, ist nicht geprüft. Die Tabellen lädt der Aktualisieren-Knopf neu.
+
+Geprüft (2026-10-18): Unit-Tests (Prüfung, Auffächerung, Stopp, Status-Codes, Token), Integrationstests gegen Mosquitto 2.1.2 und TimescaleDB (ACL `cmd-bridge`, Rechte von `cmd_bridge` inkl. „nicht in den Default Privileges“, Message Expiry beim Abonnenten, PUBACK 16 = gesendet, `thesis/all/cmd` → 135, Dienst als Subprozess mit Start + Session und Stopp). Provisionierung in einem Wegwerf-Container `grafana-oss:13.0.2`: beide Plugins in den festen Versionen installiert, Datenquelle mit `secureJsonFields.httpHeaderValue1`, Dashboard mit Form-Panel geladen.
 
 ## Offene Punkte
 
 - Wert der Expiry bestätigen und mit dem Keepalive der Firmware abgleichen (F).
-- Fehleranzeige im Formular bei abgewiesener Anfrage prüfen (G).
-- HTTP-Bibliothek (Aufbau).
-- ACL-Fall `cmd-bridge` in `test_mqtt_acl.py` und Rechte-Test für `cmd_bridge` (D).
-- Namen (`cmd-bridge`, `cmd_bridge`, `MQTT_CMD_BRIDGE_PASSWORD`, `RAW_DB_CMD_BRIDGE_PASSWORD`, `CMD_BRIDGE_TOKEN`, `CMD_EXPIRY_S`, `/commands`) sind Vorschläge.
+- Im laufenden Stack prüfen: Formular → Infinity → Bridge mit echtem Senden; wie das Formular eine Fehlerantwort (`400`, `503`) anzeigt (G).
 - Nach Annahme: architecture.md §4.3 und ADR 0007, B mit **(angepasst durch ADR 0011)** markieren.

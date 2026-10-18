@@ -71,6 +71,7 @@ class MigrateRawDbSettings(MigrateDbSettings, RawDbSettings):
     processor_password: Password
     evaluator_password: Password
     grafana_ro_password: Password
+    cmd_bridge_password: Password
 
     def role_passwords(self) -> dict[str, SecretStr]:
         return {
@@ -79,6 +80,7 @@ class MigrateRawDbSettings(MigrateDbSettings, RawDbSettings):
             "processor": self.processor_password,
             "evaluator": self.evaluator_password,
             "grafana_ro": self.grafana_ro_password,
+            "cmd_bridge": self.cmd_bridge_password,
         }
 
 

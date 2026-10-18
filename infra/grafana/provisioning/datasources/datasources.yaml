@@ -31,3 +31,16 @@ datasources:
     uid: prometheus
     type: prometheus
     url: http://prometheus:9090
+
+  # Befehls-Bridge (docs/adr/0011-befehls-bridge.md, E): Das Befehlsformular sendet über
+  # diese Datenquelle, damit das Token im Grafana-Backend bleibt (Secret, nicht im
+  # Dashboard, nicht in der API). allowedHosts begrenzt sie auf die Bridge.
+  - name: cmd-bridge
+    uid: cmd-bridge
+    type: yesoreyeram-infinity-datasource
+    jsonData:
+      allowedHosts:
+        - http://cmd-bridge:8080
+      httpHeaderName1: Authorization
+    secureJsonData:
+      httpHeaderValue1: Bearer ${CMD_BRIDGE_TOKEN}

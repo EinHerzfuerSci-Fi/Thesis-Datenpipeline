@@ -5,6 +5,7 @@ from pipeline.common.mqtt_auth import MqttUsersError, users_from_env
 SERVICES = {
     "MQTT_INGESTOR_PASSWORD": "ingestor-pw",
     "MQTT_LAPTOP_PASSWORD": "laptop-pw",
+    "MQTT_CMD_BRIDGE_PASSWORD": "bridge-pw",
     "MQTT_HEALTHCHECK_PASSWORD": "health-pw",
 }
 
@@ -16,13 +17,19 @@ def test_dienste_und_picos():
     assert users == {
         "ingestor": "ingestor-pw",
         "laptop": "laptop-pw",
+        "cmd-bridge": "bridge-pw",
         "healthcheck": "health-pw",
         "e6614103e7a1b2c3": "pico-pw",
     }
 
 
 def test_ohne_picos_erlaubt():
-    assert set(users_from_env(SERVICES)) == {"ingestor", "laptop", "healthcheck"}
+    assert set(users_from_env(SERVICES)) == {
+        "ingestor",
+        "laptop",
+        "cmd-bridge",
+        "healthcheck",
+    }
 
 
 @pytest.mark.parametrize(

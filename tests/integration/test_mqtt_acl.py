@@ -216,3 +216,28 @@ def test_ohne_anmeldung_mit_warnung():
         broker = Broker("127.0.0.1", port, container)
         with connected(broker, None) as anonymous:
             assert anonymous.connect_reason == "Success"
+
+
+def test_cmd_bridge_rechte(auth_broker):
+    """ADR 0011, D-1: einzelne Picos und neue Sessions; deny auf thesis/all/cmd."""
+    with (
+        connected(auth_broker, "cmd-bridge") as bridge,
+        connected(auth_broker, "laptop") as laptop,
+    ):
+        laptop.subscribe("thesis/#")
+        bridge.subscribe("thesis/#")
+        assert bridge.publish(f"thesis/{PICO}/cmd") == "Success"
+        assert bridge.publish(f"thesis/{OTHER}/cmd") == "Success"
+        assert bridge.publish("thesis/laptop/session") == "Success"
+        for topic in (
+            "thesis/all/cmd",
+            "thesis/laptop/annotation",
+            "thesis/laptop/tag",
+            f"thesis/{PICO}/data",
+            f"thesis/{PICO}/cmd/ack",
+        ):
+            assert bridge.publish(topic) == "Not authorized", topic
+        time.sleep(1)
+    # Liest nichts, auch nicht die eigenen Befehle.
+    assert bridge.received == []
+    assert "thesis/all/cmd" not in laptop.received

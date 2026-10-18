@@ -156,6 +156,11 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?in .env setzen}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?in .env setzen}
       GF_ANALYTICS_REPORTING_ENABLED: "false"
+      # Plugins für das Befehlsformular (docs/adr/0011-befehls-bridge.md, E und G), feste
+      # Versionen; installiert beim Start, bevor Grafana die Provisionierung liest.
+      GF_PLUGINS_PREINSTALL_SYNC: volkovlabs-form-panel@6.3.5,yesoreyeram-infinity-datasource@4.1.1
+      # Secret der Datenquelle cmd-bridge; steht nicht im Dashboard und nicht in der API.
+      CMD_BRIDGE_TOKEN: ${CMD_BRIDGE_TOKEN:?in .env setzen}
       RAW_DB_NAME: ${RAW_DB_NAME}
       # Nur lesend; die Rolle legt der Service migrate an.
       RAW_DB_USER: grafana_ro
@@ -210,6 +215,7 @@ services:
       RAW_DB_PROCESSOR_PASSWORD: ${RAW_DB_PROCESSOR_PASSWORD:?in .env setzen}
       RAW_DB_EVALUATOR_PASSWORD: ${RAW_DB_EVALUATOR_PASSWORD:?in .env setzen}
       RAW_DB_GRAFANA_RO_PASSWORD: ${RAW_DB_GRAFANA_RO_PASSWORD:?in .env setzen}
+      RAW_DB_CMD_BRIDGE_PASSWORD: ${RAW_DB_CMD_BRIDGE_PASSWORD:?in .env setzen}
     depends_on:
       db-raw:
         condition: service_healthy
@@ -254,6 +260,23 @@ services:
       RAW_DB_PASSWORD: ${RAW_DB_EVALUATOR_PASSWORD:?in .env setzen}
     volumes:
       - ./data/exports:/data/exports
+
+  cmd-bridge:
+    <<: *pipeline
+    # HTTP→MQTT für Befehle aus Grafana (docs/adr/0011-befehls-bridge.md). Kein Host-Port:
+    # erreichbar nur im Compose-Netz unter http://cmd-bridge:8080, für die Datenquelle
+    # cmd-bridge in Grafana (E).
+    command: ["python", "-m", "pipeline.cmd_bridge"]
+    environment:
+      <<: *pipeline-env
+      # Nur SELECT auf runs_current, für stop (C-1, D-2).
+      RAW_DB_USER: cmd_bridge
+      RAW_DB_PASSWORD: ${RAW_DB_CMD_BRIDGE_PASSWORD:?in .env setzen}
+      MQTT_USERNAME: cmd-bridge
+      MQTT_PASSWORD: ${MQTT_CMD_BRIDGE_PASSWORD:?in .env setzen}
+      CMD_BRIDGE_PORT: 8080
+      CMD_BRIDGE_TOKEN: ${CMD_BRIDGE_TOKEN:?in .env setzen}
+      CMD_EXPIRY_S: ${CMD_EXPIRY_S:-60}
 
 volumes:
   chrony-data:

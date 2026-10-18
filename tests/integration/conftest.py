@@ -27,7 +27,12 @@ from pydantic import SecretStr
 from services import Service, launch
 
 from pipeline.common.config.db import RawDbSettings
-from pipeline.common.mqtt_auth import SERVICE_USERS, hash_password_file, users_from_env
+from pipeline.common.mqtt_auth import (
+    SERVICE_USERS,
+    hash_password_file,
+    password_var,
+    users_from_env,
+)
 from pipeline.migrate import MigrateRawDbSettings, apply_migrations, bootstrap
 
 
@@ -63,6 +68,7 @@ def raw_db_session() -> Iterator[RawDb]:
             processor_password=SecretStr(password("processor")),
             evaluator_password=SecretStr(password("evaluator")),
             grafana_ro_password=SecretStr(password("grafana_ro")),
+            cmd_bridge_password=SecretStr(password("cmd_bridge")),
         )
         db_dir = REPO / "db" / "raw"
         bootstrap(network, settings, db_dir)
@@ -99,7 +105,7 @@ def broker() -> Iterator[Broker]:
 @pytest.fixture(scope="session")
 def mqtt_auth_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Ordner mit ``passwd`` für ``MQTT_PASSWORDS``, erzeugt wie ``tools/dev.py``."""
-    env = {f"MQTT_{u.upper()}_PASSWORD": MQTT_PASSWORDS[u] for u in SERVICE_USERS}
+    env = {password_var(u): MQTT_PASSWORDS[u] for u in SERVICE_USERS}
     env |= {
         f"MQTT_PICO_{user.upper()}": pw
         for user, pw in MQTT_PASSWORDS.items()

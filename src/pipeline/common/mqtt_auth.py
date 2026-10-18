@@ -7,7 +7,8 @@ Datei.
 
 Benutzer:
 
-- ``ingestor``, ``laptop``, ``healthcheck``: ``MQTT_<NAME>_PASSWORD``
+- ``ingestor``, ``laptop``, ``cmd-bridge``, ``healthcheck``: ``MQTT_<NAME>_PASSWORD``
+  (``-`` im Namen wird ``_``, z. B. ``MQTT_CMD_BRIDGE_PASSWORD``)
 - ein Benutzer je Pico: ``MQTT_PICO_<DEVICE_ID>=<passwort>``, Benutzername ist die
   ``device_id`` in Kleinbuchstaben (16 Hex-Zeichen)
 """
@@ -19,9 +20,14 @@ from collections.abc import Mapping
 from pipeline.common.config.db import PASSWORD_MIN_LENGTH
 
 MOSQUITTO_IMAGE = "eclipse-mosquitto:2.1.2-alpine"
-SERVICE_USERS = ("ingestor", "laptop", "healthcheck")
+SERVICE_USERS = ("ingestor", "laptop", "cmd-bridge", "healthcheck")
 PICO_PREFIX = "MQTT_PICO_"
 _DEVICE_ID = re.compile(r"[0-9a-f]{16}")
+
+
+def password_var(user: str) -> str:
+    """Umgebungsvariable mit dem Passwort eines Dienst-Benutzers."""
+    return f"MQTT_{user.upper().replace('-', '_')}_PASSWORD"
 
 
 class MqttUsersError(Exception):
@@ -33,7 +39,7 @@ def users_from_env(env: Mapping[str, str]) -> dict[str, str]:
     users: dict[str, str] = {}
     problems: list[str] = []
     for name in SERVICE_USERS:
-        var = f"MQTT_{name.upper()}_PASSWORD"
+        var = password_var(name)
         users[name] = env.get(var, "")
         if not users[name]:
             problems.append(f"{var} fehlt")

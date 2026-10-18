@@ -19,6 +19,8 @@ class NetworkSettings(BaseSettings):
     results_db_host: str = "localhost"
     results_db_port: int = 5433
     metrics_port: int = 8000
+    # HTTP-Port der Befehls-Bridge, nur im Compose-Netz (ADR 0011, E).
+    cmd_bridge_port: int = 8080
 
     def db_address(self, target: Target) -> tuple[str, int]:
         if target is Target.RAW:

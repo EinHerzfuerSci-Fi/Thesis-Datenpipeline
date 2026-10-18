@@ -59,7 +59,7 @@ Wo sich die Shells unterscheiden, stehen beide Varianten da. Details zur Archite
 
    Der Broker verlangt standardmäßig eine Anmeldung (`MQTT_AUTH=on`,
    [ADR 0007](docs/adr/0007-mqtt-zugriff.md)): `MQTT_INGESTOR_PASSWORD`,
-   `MQTT_LAPTOP_PASSWORD`, `MQTT_HEALTHCHECK_PASSWORD` und je Pico
+   `MQTT_LAPTOP_PASSWORD`, `MQTT_CMD_BRIDGE_PASSWORD`, `MQTT_HEALTHCHECK_PASSWORD` und je Pico
    `MQTT_PICO_<device_id>` setzen. `up` macht daraus `data/mqtt/passwd`.
 
 ### Image bauen

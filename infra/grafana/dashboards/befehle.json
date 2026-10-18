@@ -1,0 +1,413 @@
+{
+  "uid": "befehle",
+  "title": "Befehle",
+  "description": "Start und Stopp der Picos aus Grafana über die Befehls-Bridge (docs/adr/0011-befehls-bridge.md).",
+  "tags": [
+    "picos",
+    "befehle"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "volkovlabs-form-panel",
+      "title": "Befehl senden",
+      "description": "Start oder Stopp an die gewählten Picos, je Pico ein eigener Befehl (eine cmd_id). Stopp sucht die laufende Messreihe je Pico selbst (runs_current); eine eben gestartete erscheint erst nach einigen Sekunden. Dauer, Profil und Session gelten nur für Start; leerer Titel = keine Session. Ergebnis je Pico in der Tabelle „Befehle und Acks“.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 9,
+        "h": 18
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT device_id,\n       coalesce(device_name, device_id) || coalesce(' (' || status || ')', '') AS label\nFROM devices_current\nORDER BY 2"
+        }
+      ],
+      "options": {
+        "initial": {
+          "method": "-"
+        },
+        "update": {
+          "method": "datasource",
+          "datasource": "cmd-bridge",
+          "payloadMode": "custom",
+          "getPayload": "// Felder -> Body von POST /commands (docs/adr/0011-befehls-bridge.md, C und H).\nconst v = {};\ncontext.panel.elements.forEach((e) => {\n  v[e.id] = e.value === '' ? null : e.value;\n});\nconst start = v.act === 'start';\nconst payload = {\n  devices: v.devices || [],\n  act: v.act,\n  dur: start && v.dur ? v.dur : null,\n  profile: start ? v.profile : null,\n  // Leerer Titel = keine Session.\n  new_session: start && v.session_title\n    ? { title: v.session_title, variety: v.session_variety }\n    : null,\n};\n// Business Forms setzt ${payload} als Text in das JSON der Abfrage ein: doppelt\n// kodieren, äußere Anführungszeichen weg (ADR 0011, G).\nreturn JSON.stringify(JSON.stringify(payload)).slice(1, -1);",
+          "payload": {
+            "refId": "A",
+            "type": "json",
+            "source": "url",
+            "parser": "backend",
+            "format": "table",
+            "url": "http://cmd-bridge:8080/commands",
+            "url_options": {
+              "method": "POST",
+              "body_type": "raw",
+              "body_content_type": "application/json",
+              "data": "${payload}"
+            }
+          }
+        },
+        "submit": {
+          "text": "Senden",
+          "variant": "primary"
+        },
+        "elements": [
+          {
+            "id": "devices",
+            "title": "Picos",
+            "type": "multiselect",
+            "optionsSource": "Query",
+            "queryOptions": {
+              "source": "A",
+              "value": "device_id",
+              "label": "label"
+            },
+            "options": [],
+            "value": []
+          },
+          {
+            "id": "act",
+            "title": "Aktion",
+            "type": "radio",
+            "optionsSource": "Custom",
+            "options": [
+              {
+                "value": "start",
+                "label": "Start"
+              },
+              {
+                "value": "stop",
+                "label": "Stopp"
+              }
+            ],
+            "value": "start"
+          },
+          {
+            "id": "dur",
+            "title": "Dauer (s, leer = Standard des Picos)",
+            "type": "number",
+            "value": 600
+          },
+          {
+            "id": "profile",
+            "title": "Profil (leer = Standard)",
+            "type": "string",
+            "value": ""
+          },
+          {
+            "id": "session_title",
+            "title": "Neue Session: Titel (leer = keine)",
+            "type": "string",
+            "value": ""
+          },
+          {
+            "id": "session_variety",
+            "title": "Neue Session: Art",
+            "type": "select",
+            "optionsSource": "Custom",
+            "options": [
+              {
+                "value": "normal",
+                "label": "normal"
+              },
+              {
+                "value": "calibration",
+                "label": "calibration"
+              },
+              {
+                "value": "functional",
+                "label": "functional"
+              },
+              {
+                "value": "flowrate",
+                "label": "flowrate"
+              }
+            ],
+            "value": "normal"
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Picos",
+      "description": "Status je Pico (device_status), jüngste Messreihe mit Zustand aus runs_current und das jüngste Ack. Ein offline Pico bekommt einen Befehl nicht: Er verfällt nach CMD_EXPIRY_S (Standard 60 s) beim Broker.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "gridPos": {
+        "x": 9,
+        "y": 0,
+        "w": 15,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  coalesce(d.device_name, d.device_id) AS \"Pico\",\n  d.device_id AS \"device_id\",\n  d.status AS \"Status\",\n  d.status_since AS \"seit\",\n  r.run_id AS \"Messreihe\",\n  r.effective_state AS \"Zustand\",\n  r.created_at AS \"Messreihe seit\",\n  a.result AS \"letztes Ack\",\n  a.ts_received AS \"Ack um\"\nFROM devices_current d\nLEFT JOIN LATERAL (\n  SELECT run_id, effective_state, created_at FROM runs_current\n  WHERE device_id = d.device_id ORDER BY run_id DESC LIMIT 1\n) r ON true\nLEFT JOIN LATERAL (\n  SELECT result, ts_received FROM command_acks\n  WHERE device_id = d.device_id ORDER BY ts_received DESC LIMIT 1\n) a ON true\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "online": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "offline": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zustand"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "running": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "overdue": {
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "finished": {
+                        "color": "text",
+                        "index": 2
+                      },
+                      "aborted": {
+                        "color": "red",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "letztes Ack"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ok": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "rejected": {
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "error": {
+                        "color": "red",
+                        "index": 2
+                      },
+                      "wartet": {
+                        "color": "blue",
+                        "index": 3
+                      },
+                      "kein Ack": {
+                        "color": "red",
+                        "index": 4
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Befehle und Acks",
+      "description": "Jeder Befehl (commands, aus dem Ingest aller cmd-Topics) mit dem jüngsten Ack (command_acks, über cmd_id). „wartet“: noch kein Ack, jünger als 90 s (Message Expiry 60 s plus Puls). „kein Ack“: der Befehl gilt als nicht ausgeführt; neu senden ist sicher, der alte wird nicht mehr zugestellt.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "gridPos": {
+        "x": 9,
+        "y": 7,
+        "w": 15,
+        "h": 11
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  c.ts_received AS \"Zeit\",\n  coalesce(d.device_name, c.target_device_id, 'all') AS \"Pico\",\n  c.action AS \"Befehl\",\n  c.run_id AS \"Messreihe\",\n  c.dur_s AS \"Dauer\",\n  c.profile AS \"Profil\",\n  CASE\n    WHEN a.result IS NOT NULL THEN a.result\n    WHEN c.ts_received > now() - interval '90 seconds' THEN 'wartet'\n    ELSE 'kein Ack'\n  END AS \"Ergebnis\",\n  a.message AS \"Meldung\",\n  c.cmd_id AS \"cmd_id\"\nFROM commands c\nLEFT JOIN devices_current d ON d.device_id = c.target_device_id\nLEFT JOIN LATERAL (\n  SELECT result, message FROM command_acks\n  WHERE cmd_id = c.cmd_id ORDER BY ts_received DESC LIMIT 1\n) a ON true\nWHERE $__timeFilter(c.ts_received)\nORDER BY c.ts_received DESC\nLIMIT 200"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Ergebnis"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ok": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "rejected": {
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "error": {
+                        "color": "red",
+                        "index": 2
+                      },
+                      "wartet": {
+                        "color": "blue",
+                        "index": 3
+                      },
+                      "kein Ack": {
+                        "color": "red",
+                        "index": 4
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}

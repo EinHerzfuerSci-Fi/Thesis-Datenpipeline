@@ -75,3 +75,11 @@ PROCESSING_STOP_TIMEOUT_S = 8.0
 PROCESSING_FATAL_RETRY_PAUSES_S = (1.0, 2.0, 4.0, 8.0, 16.0)
 # Länge von raw_processing.error; längere Meldungen werden gekürzt.
 PROCESSING_ERROR_MAX_LEN = 500
+
+# --- Befehle an die Picos (docs/adr/0011-befehls-bridge.md) ----------------------------
+
+# Feste Client-ID der Bridge; ohne persistente Session, sie liest nichts (D-1).
+CMD_BRIDGE_MQTT_CLIENT_ID = "pipeline-cmd-bridge"
+CMD_MQTT_KEEPALIVE_S = 30
+# So lange wartet ein Publish auf das PUBACK, danach gilt er als fehlgeschlagen.
+CMD_PUBLISH_TIMEOUT_S = 5.0
