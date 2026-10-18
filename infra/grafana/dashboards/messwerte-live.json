@@ -1,0 +1,844 @@
+{
+  "uid": "messwerte-live",
+  "title": "Messwerte live",
+  "description": "Messwerte der Picos nahezu live aus der Rohdaten-DB (measurements, tcs_captures): DHT22, DS18B20 und TCS3448. Aktualisiert alle 5 s; Verzug Pico → Panel etwa 2–7 s (Ingest-Batch, Processor-Poll 1 s, Refresh).",
+  "tags": [
+    "picos",
+    "messwerte"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "5s",
+      "10s",
+      "30s",
+      "1m",
+      "5m"
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "device",
+        "label": "Pico",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "rohdaten"
+        },
+        "query": "SELECT device_id AS __value, coalesce(device_name, device_id) AS __text\nFROM devices_current ORDER BY 2",
+        "definition": "SELECT device_id AS __value, coalesce(device_name, device_id) AS __text FROM devices_current ORDER BY 2",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 0
+      },
+      {
+        "name": "run",
+        "label": "Run",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "rohdaten"
+        },
+        "query": "SELECT r.device_id || ':' || r.run_id AS __value,\n  coalesce(d.device_name, r.device_id) || ' · Run ' || r.run_id\n    || coalesce(' (' || r.profile || ')', '') AS __text\nFROM runs r\nLEFT JOIN devices_current d USING (device_id)\nWHERE r.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nORDER BY r.created_at DESC",
+        "definition": "Runs der gewählten Picos, neueste zuerst",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 0
+      },
+      {
+        "name": "source",
+        "label": "Quelle",
+        "type": "custom",
+        "query": "mqtt,sd",
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "selected": true,
+          "text": "mqtt",
+          "value": "mqtt"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "mqtt",
+            "value": "mqtt"
+          },
+          {
+            "selected": false,
+            "text": "sd",
+            "value": "sd"
+          }
+        ]
+      },
+      {
+        "name": "ill",
+        "label": "Beleuchtung",
+        "type": "custom",
+        "query": "dark,nir,blue,vis",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [
+          {
+            "selected": false,
+            "text": "dark",
+            "value": "dark"
+          },
+          {
+            "selected": false,
+            "text": "nir",
+            "value": "nir"
+          },
+          {
+            "selected": false,
+            "text": "blue",
+            "value": "blue"
+          },
+          {
+            "selected": false,
+            "text": "vis",
+            "value": "vis"
+          }
+        ]
+      },
+      {
+        "name": "kanal",
+        "label": "TCS-Kanal",
+        "type": "custom",
+        "query": "F1,F2,F3,F4,F5,F6,F7,F8,FZ,FY,FXL,NIR,VIS",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [
+          {
+            "selected": false,
+            "text": "F1",
+            "value": "F1"
+          },
+          {
+            "selected": false,
+            "text": "F2",
+            "value": "F2"
+          },
+          {
+            "selected": false,
+            "text": "F3",
+            "value": "F3"
+          },
+          {
+            "selected": false,
+            "text": "F4",
+            "value": "F4"
+          },
+          {
+            "selected": false,
+            "text": "F5",
+            "value": "F5"
+          },
+          {
+            "selected": false,
+            "text": "F6",
+            "value": "F6"
+          },
+          {
+            "selected": false,
+            "text": "F7",
+            "value": "F7"
+          },
+          {
+            "selected": false,
+            "text": "F8",
+            "value": "F8"
+          },
+          {
+            "selected": false,
+            "text": "FZ",
+            "value": "FZ"
+          },
+          {
+            "selected": false,
+            "text": "FY",
+            "value": "FY"
+          },
+          {
+            "selected": false,
+            "text": "FXL",
+            "value": "FXL"
+          },
+          {
+            "selected": false,
+            "text": "NIR",
+            "value": "NIR"
+          },
+          {
+            "selected": false,
+            "text": "VIS",
+            "value": "VIS"
+          }
+        ]
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Aktuell",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "table",
+      "title": "Letzter Messwert je Pico",
+      "description": "Jüngster data-Datensatz je Pico im Zeitraum (Quelle, Pico und Run aus den Variablen). „Empfangen vor“: Alter seit Ankunft in der Rohdaten-DB, also wie frisch die Anzeige ist. „Gesättigt“: mindestens eine TCS3448-Aufnahme dieses Datensatzes mit sat = true.",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 24,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  coalesce(d.device_name, m.device_id) AS \"Pico\",\n  m.run_id AS \"Run\",\n  m.ts_device AS \"Messzeit\",\n  m.ts_quality AS \"Zeit\",\n  extract(epoch FROM now() - m.ts_received) AS \"Empfangen vor\",\n  m.dht22_t_c AS \"DHT22 T\",\n  m.dht22_rh AS \"DHT22 rF\",\n  m.ds18b20_t_c AS \"DS18B20 T\",\n  t.n AS \"TCS-Aufnahmen\",\n  t.sat AS \"Gesättigt\"\nFROM (\n  SELECT DISTINCT ON (m.device_id) m.*\n  FROM measurements m\n  WHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  ORDER BY m.device_id, m.ts_device DESC, m.seq DESC\n) m\nLEFT JOIN devices_current d USING (device_id)\nLEFT JOIN LATERAL (\n  SELECT count(*) AS n, bool_or(c.sat) AS sat\n  FROM tcs_captures c\n  WHERE c.device_id = m.device_id AND c.run_id = m.run_id AND c.seq = m.seq\n    AND c.source = m.source AND c.ts_device = m.ts_device\n) t ON true\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "DHT22 T"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "celsius"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "DS18B20 T"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "celsius"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "DHT22 rF"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Empfangen vor"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zeit"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "synced": {
+                        "text": "synchron",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "estimated": {
+                        "text": "geschätzt",
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Gesättigt"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "true": {
+                        "text": "ja",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "false": {
+                        "text": "nein",
+                        "color": "green",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "row",
+      "title": "Temperatur und Feuchte",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 4,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Temperatur",
+      "description": "DHT22 und DS18B20 je Pico über ts_device. Bei breiten Zeiträumen gemittelt auf das Panel-Intervall ($__interval), im 15-min-Fenster praktisch jeder Messwert.",
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) || ' · ' || s.sensor AS metric, avg(s.wert) AS wert\nFROM measurements m\nLEFT JOIN devices_current d USING (device_id)\nCROSS JOIN LATERAL (VALUES ('DHT22', m.dht22_t_c), ('DS18B20', m.ds18b20_t_c)) s(sensor, wert)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND s.wert IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false
+          },
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Relative Luftfeuchte (DHT22)",
+      "description": "DHT22 rh je Pico (in der DB als Anteil 0…1).",
+      "gridPos": {
+        "x": 12,
+        "y": 7,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) AS metric, avg(m.dht22_rh) AS wert\nFROM measurements m\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.dht22_rh IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false
+          },
+          "decimals": 1,
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "Spektrum (TCS3448)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 7,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "barchart",
+      "title": "Letztes Spektrum je Beleuchtung",
+      "description": "Rohwerte (counts) der jüngsten Aufnahme je Pico und Beleuchtung. Nicht auf Gain und Integrationszeit normiert: Aufnahmen mit unterschiedlicher Belichtung (siehe „Gain“) sind nicht direkt vergleichbar.",
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT k.kanal, coalesce(d.device_name, m.device_id) || ' · ' || m.ill AS serie, k.wert\nFROM (\n  SELECT DISTINCT ON (m.device_id, m.ill) m.*\n  FROM tcs_captures m\n  WHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n    AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  ORDER BY m.device_id, m.ill, m.ts_device DESC, m.seq DESC, m.capture_idx DESC\n) m\nLEFT JOIN devices_current d USING (device_id)\nCROSS JOIN LATERAL (VALUES\n    (1, 'F1', m.f1),\n    (2, 'F2', m.f2),\n    (3, 'F3', m.f3),\n    (4, 'F4', m.f4),\n    (5, 'F5', m.f5),\n    (6, 'F6', m.f6),\n    (7, 'F7', m.f7),\n    (8, 'F8', m.f8),\n    (9, 'FZ', m.fz),\n    (10, 'FY', m.fy),\n    (11, 'FXL', m.fxl),\n    (12, 'NIR', m.nir),\n    (13, 'VIS', m.vis)\n) k(pos, kanal, wert)\nWHERE k.kanal = ANY (ARRAY[${kanal:sqlstring}]::text[])\nORDER BY k.pos, 2"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "serie",
+            "rowField": "kanal",
+            "valueField": "wert"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 80
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "xTickLabelRotation": 0,
+        "showValue": "never",
+        "groupWidth": 0.8,
+        "barWidth": 0.95,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Kanäle über Zeit",
+      "description": "Rohwerte (counts) je Pico, Beleuchtung und Kanal. Mit den Variablen Beleuchtung und TCS-Kanal eingrenzen, sonst bis zu 52 Linien je Pico.",
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval),\n  coalesce(d.device_name, m.device_id) || ' · ' || m.ill || ' · ' || k.kanal AS metric,\n  avg(k.wert) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nCROSS JOIN LATERAL (VALUES\n    (1, 'F1', m.f1),\n    (2, 'F2', m.f2),\n    (3, 'F3', m.f3),\n    (4, 'F4', m.f4),\n    (5, 'F5', m.f5),\n    (6, 'F6', m.f6),\n    (7, 'F7', m.f7),\n    (8, 'F8', m.f8),\n    (9, 'FZ', m.fz),\n    (10, 'FY', m.fy),\n    (11, 'FXL', m.fxl),\n    (12, 'NIR', m.nir),\n    (13, 'VIS', m.vis)\n) k(pos, kanal, wert)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND k.kanal = ANY (ARRAY[${kanal:sqlstring}]::text[])\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Beleuchtungsstärke",
+      "description": "lux je Pico und Beleuchtung, auf dem Pico mit der Herstellerbibliothek berechnet; die Rohwerte sind maßgeblich.",
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) || ' · ' || m.ill AS metric, avg(m.lux) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND m.lux IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "lux",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Farbtemperatur",
+      "description": "cct je Pico und Beleuchtung, auf dem Pico berechnet.",
+      "gridPos": {
+        "x": 8,
+        "y": 27,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) || ' · ' || m.ill AS metric, avg(m.cct) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND m.cct IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kelvin",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Gain",
+      "description": "Gain-Index 0…12 (Faktor 0,5…2048) je Pico und Beleuchtung; mit AGC der tatsächlich genutzte. Erklärt Sprünge in den Rohwerten.",
+      "gridPos": {
+        "x": 16,
+        "y": 27,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) || ' · ' || m.ill AS metric, avg(m.gain) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND m.gain IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false
+          },
+          "decimals": 0,
+          "min": 0,
+          "max": 12
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    }
+  ]
+}
