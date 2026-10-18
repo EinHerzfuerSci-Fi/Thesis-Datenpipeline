@@ -2,7 +2,7 @@
 
 Sammelliste der Änderungen, die die Datenpipeline am Nachrichtenschema (Spec) braucht. Das Schema wird in einem separaten Repo aus Pydantic-Modellen erzeugt (Paket `datenspec`), hier eingebunden als Submodul `external/Thesis-Datenspec`. Die Liste wird während des DB-Aufbaus ergänzt und danach gesammelt im Schema-Repo umgesetzt.
 
-Stand: 2026-09-30, Basis: `datenspec` v0.3.0, Schema `v2`
+Stand: 2026-10-18, Basis: `datenspec` v0.4.0, Schema `v2`
 
 ## Zu ändern
 

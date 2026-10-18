@@ -3,7 +3,7 @@
 from typing import TYPE_CHECKING, Any
 
 from picosim import topics
-from picosim.device import PicoConfig
+from picosim.device import DEFAULT_PROFILE, PicoConfig, Profile
 from picosim.faults import IGNORED, STATUS_VALUE
 from picosim.scenarios import scenario
 
@@ -50,15 +50,17 @@ def session_three_picos(w: World) -> None:
 
 @scenario("manual_stop", duration_s=40)
 def manual_stop(w: World) -> None:
-    """Start mit Standarddauer (dur = null), Stopp per Befehl nach 15 s."""
-    w.at(5, lambda: w.laptop.start(w.picos[0].dev))
+    """Start mit Standarddauer (dur = null) und Profil fast_nir, Stopp per Befehl nach 15 s."""
+    w.at(5, lambda: w.laptop.start(w.picos[0].dev, profile="fast_nir"))
     w.at(20, lambda: w.laptop.stop(w.picos[0].dev, _run_of(w, 0)))
 
 
 @scenario("command_rejections", duration_s=45)
 def command_rejections(w: World) -> None:
-    """Start während einer laufenden Messreihe und Stopp mit falscher run: beide rejected."""
+    """Start mit unbekanntem Profil, Start während einer laufenden Messreihe und Stopp mit
+    falscher run: alle rejected."""
     dev = w.picos[0].dev
+    w.at(3, lambda: w.laptop.start(dev, dur=30, profile="gibt_es_nicht"))
     w.at(5, lambda: w.laptop.start(dev, dur=30))
     w.at(10, lambda: w.laptop.start(dev, dur=30))
     w.at(15, lambda: w.laptop.stop(dev, _run_of(w, 0) + 1))
@@ -106,7 +108,10 @@ def alerts_and_errors(w: World) -> None:
 @scenario(
     "soak_1h",
     duration_s=3600,
-    devices=[PicoConfig(sample_interval_ms=100) for _ in range(3)],
+    devices=[
+        PicoConfig(profiles={DEFAULT_PROFILE: Profile(sample_interval_ms=100)})
+        for _ in range(3)
+    ],
 )
 def soak_1h(w: World) -> None:
     """3 Picos mit 10 Hz eine Stunde lang; gedacht für --pace instant."""

@@ -93,6 +93,15 @@ class Environment:
 
 
 @dataclass(frozen=True)
+class Capture:
+    """Ablauf eines TCS3448-Zyklus; ``cfg.capture`` im run-Start (Spec 0.4.0)."""
+
+    sequence: tuple[str, ...] = ILLUMINATIONS
+    settle_ms: int = 5
+    on_ms: int = 50
+
+
+@dataclass(frozen=True)
 class SensorConfig:
     """Bestückung und Einstellungen; landet unverändert in ``info``."""
 
@@ -100,9 +109,6 @@ class SensorConfig:
     ds18b20: bool = True
     tcs3448: bool = True
     ds18b20_resolution_bits: int = 12
-    sequence: tuple[str, ...] = ILLUMINATIONS
-    settle_ms: int = 5
-    on_ms: int = 50
     gain: int = 9
     agc: bool = False
     atime: int = 29
@@ -127,13 +133,14 @@ class Sensors:
     power_on_reading: bool = False
     """Nächster DS18B20-Wert ist der Einschaltwert 85,0 °C."""
 
-    def measure(self, t: float) -> dict[str, Any]:
-        """Messwerte ``m`` eines Messzyklus zur wahren Zeit ``t``."""
+    def measure(self, t: float, capture: Capture) -> dict[str, Any]:
+        """Messwerte ``m`` eines Messzyklus zur wahren Zeit ``t``; ``capture`` aus dem
+        Profil der Messreihe."""
         air = self.environment.temperature(t)
         return {
             "ds18b20": self._ds18b20(air),
             "dht22": self._dht22(t, air),
-            "tcs3448": self._tcs3448(air),
+            "tcs3448": self._tcs3448(air, capture),
         }
 
     def _responds(self, sensor: str) -> bool:
@@ -156,14 +163,14 @@ class Sensors:
         value = _clamp(air + 0.3 + self.rng.gauss(0, 0.03), -55.0, 125.0)
         return {self.rom: round(value / step) * step}
 
-    def _tcs3448(self, air: float) -> list[dict[str, Any]] | None:
+    def _tcs3448(self, air: float, capture: Capture) -> list[dict[str, Any]] | None:
         if not self._responds("tcs3448"):
             return None
         cfg = self.config
         gain_factor = 0.5 * 2.0**cfg.gain
         led_output = 1.0 - _LED_TEMP_COEFF * (air - 25.0)
         captures = []
-        for idx, ill in enumerate(cfg.sequence):
+        for idx, ill in enumerate(capture.sequence):
             duty = {led: (cfg.led_duty if led == ill else 0.0) for led in LED_IDS}
             light = duty.get(ill, 0.0) * led_output * _COUNTS_PER_UNIT * gain_factor
             raw = {
@@ -174,7 +181,7 @@ class Sensors:
                 {
                     "ill": ill,
                     "led": duty,
-                    "dt": idx * (cfg.settle_ms + cfg.on_ms) + cfg.settle_ms,
+                    "dt": idx * (capture.settle_ms + capture.on_ms) + capture.settle_ms,
                     "gain": cfg.gain,
                     "atime": cfg.atime,
                     "astep": cfg.astep,

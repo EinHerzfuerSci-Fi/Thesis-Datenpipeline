@@ -94,6 +94,8 @@ def test_zeilen_und_messreihen_wie_im_manifest(name):
             state = overlay.run(RunRef(dev, run.run))
             assert state is not None and not state.is_placeholder
             assert state.boot_id == run.boot
+            assert state.start is not None
+            assert state.start["profile"] == run.profile
             finished = run.end_reason is not None
             assert state.state == ("finished" if finished else "running")
             if finished:

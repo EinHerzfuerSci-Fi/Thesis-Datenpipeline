@@ -93,13 +93,15 @@ CREATE TABLE commands (
     action text NOT NULL CHECK (action IN ('start', 'stop')),
     dur_s integer NULL CHECK (dur_s > 0),
     session_id uuid NULL REFERENCES sessions,
+    profile text NULL,
     run_id integer NULL CHECK (run_id >= 0),
     ts_sent timestamptz NOT NULL,
     ts_received timestamptz NOT NULL,
 
     CONSTRAINT commands_action_fields CHECK (
         (action = 'start' AND run_id IS NULL)
-        OR (action = 'stop' AND run_id IS NOT NULL AND dur_s IS NULL AND session_id IS NULL)
+        OR (action = 'stop' AND run_id IS NOT NULL AND dur_s IS NULL AND session_id IS NULL
+            AND profile IS NULL)
     )
 );
 

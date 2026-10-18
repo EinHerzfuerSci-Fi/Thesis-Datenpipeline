@@ -58,7 +58,6 @@ def _info_columns(r: InfoRecord) -> dict[str, Any]:
         "fw": r.firmware,
         "device_name": r.sys.device_name,
         "reset_cause": r.sys.reset_cause,
-        "sample_interval_ms": r.sys.sample_interval_ms,
         "has_ds18b20": r.sensors.ds18b20,
         "has_dht22": r.sensors.dht22,
         "has_tcs3448": r.sensors.tcs3448,
@@ -66,9 +65,6 @@ def _info_columns(r: InfoRecord) -> dict[str, Any]:
         "ds18b20_resolution_bits": r.ds18b20.resolution_bits,
         "tcs_smux_mode": r.tcs3448.smux_mode,
         "tcs_agc": r.tcs3448.automatic_gain_control,
-        "capture_sequence": list(r.capture.sequence),
-        "capture_settle_ms": r.capture.settle_ms,
-        "capture_on_ms": r.capture.on_ms,
         "pio_hz": r.pio.hz,
         "pio_prog": r.pio.prog,
         "pwm_hz": r.pwm.hz,
@@ -108,6 +104,11 @@ def _start(tx: Tx, record: RunStartRecord, run: RunState | None, time: Any) -> E
         "ts_quality_start": time.ts_quality,
         "uptime_start_ms": time.uptime_ms,
         "seq_start": record.seq,
+        "profile": record.profile,
+        "sample_interval_ms": record.cfg.sample_interval_ms,
+        "capture_sequence": list(record.cfg.capture.sequence),
+        "capture_settle_ms": record.cfg.capture.settle_ms,
+        "capture_on_ms": record.cfg.capture.on_ms,
     }
     tx.ensure_session(record.session)
     source, raw_id = tx.row.source, tx.row.id

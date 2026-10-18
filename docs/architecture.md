@@ -59,7 +59,7 @@ flowchart LR
 
 ## 3. Datenmodell der Nachrichten
 
-Die verbindliche Definition sind die Pydantic-Modelle im Paket `datenspec` aus dem Schema-Repo, eingebunden als Submodul `external/Thesis-Datenspec` (Pfadquelle in `pyproject.toml`; der Stand ist der Commit des Submoduls, derzeit v0.3.0). Die daraus erzeugten JSON-Schemas liegen dort unter [`schemas/`](../external/Thesis-Datenspec/schemas/). Die Nachrichten tragen weiter Schema-Version `v` = 2 (v0.3.0 hat `v2` direkt geändert, weil es noch keine Daten gab). Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
+Die verbindliche Definition sind die Pydantic-Modelle im Paket `datenspec` aus dem Schema-Repo, eingebunden als Submodul `external/Thesis-Datenspec` (Pfadquelle in `pyproject.toml`; der Stand ist der Commit des Submoduls, derzeit v0.4.0). Die daraus erzeugten JSON-Schemas liegen dort unter [`schemas/`](../external/Thesis-Datenspec/schemas/). Die Nachrichten tragen weiter Schema-Version `v` = 2 (v0.3.0 und v0.4.0 haben `v2` direkt geändert, weil es noch keine Daten gab). Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
 
 ### Header jedes Pico-Datensatzes
 
@@ -96,7 +96,7 @@ Eingesetzt wird der Raspberry Pi Pico 2. `ts` wird in ganzen Sekunden übertrage
 
 | `k` | Inhalt | Schlüssel | Tabelle |
 |---|---|---|---|
-| `cmd` | `act: start` (`dur`, `session`) bzw. `act: stop` (`run`) | `id` (UUID) | `commands` |
+| `cmd` | `act: start` (`dur`, `session`, `profile`) bzw. `act: stop` (`run`) | `id` (UUID) | `commands` |
 | `session` | Session mit Titel und Art (`variety`) | `id` (UUID) | `sessions` |
 | `annotation` | zeitgestempelte Notiz zu Pico, Messreihe oder Session | `id` (UUID) | `annotations` |
 | `tag` | Key/Value-Tag zu einer Messreihe; `value = null` löscht | `id` (UUID) | `run_tags` |
@@ -173,7 +173,8 @@ Für längeren Offline-Betrieb wäre ein externes RTC-Modul mit Batterie (z. B. 
 
 Die Laptop-CLI (`src/pipeline/control/`) sendet `start`- und `stop`-Befehle über MQTT.
 
-- **Start** (`act: start`): mit `dur` und optional einer gemeinsamen `session` für mehrere Picos. `dur = null` bedeutet die Standarddauer aus der Pico-Konfiguration. Die `run`-ID vergibt der Pico.
+- **Start** (`act: start`): mit `dur`, optional einer gemeinsamen `session` für mehrere Picos und einem Messprofil `profile` (seit `datenspec` v0.4.0). `dur = null` bedeutet die Standarddauer aus der Pico-Konfiguration, `profile = null` das Standardprofil des Picos; ein unbekanntes Profil lehnt der Pico ab (`ack` mit `res: rejected`). Die `run`-ID vergibt der Pico.
+- **Messprofile:** Der Pico hält seine Profile (Name → Messintervall und Ablauf des TCS3448-Zyklus) in einer Datei; `info.profiles` nennt die Namen und das Standardprofil. Der Start-Datensatz der Messreihe trägt das genutzte Profil und dessen Einstellungen (`cfg`); sie landen in `runs`.
 - **Stopp** (`act: stop`): nennt `run`. Passt sie nicht zur laufenden Messreihe, lehnt der Pico ab (`ack` mit `res: rejected`).
 - Jeder Befehl trägt eine eindeutige `id` (UUID). Jeder Pico, der ihn erhält, antwortet mit einem `ack` (`cmd_id`, `res`); bei `thesis/all/cmd` also ein Ack pro Pico. Der `run`-Datensatz nennt die `cmd_id`, die ihn ausgelöst hat.
 - **Befehle werden nie retained gesendet**, sonst würde ein alter Stopp nach einem Reconnect die nächste Messreihe beenden.
@@ -322,8 +323,8 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | `devices` | normal | Picos, automatisch angelegt; `last_seen` und Name als View |
 | `device_notes`, `run_notes` | normal | von Hand gepflegt: Hardware-Revision und Notizen zu Picos bzw. Messreihen, ohne FK, übersteht einen Neuaufbau |
 | `device_status` | normal | Verlauf online/offline aus `status` (Last Will); retained Zustellungen markiert |
-| `boots` | normal | Konfiguration pro Boot (`info`): Firmware, Sensoren, LEDs, Messablauf |
-| `runs` | normal | Messreihen: `state` (`running`/`finished`), `end_reason`, `sd_imported_at`, verweist auf `boots`; `aborted`/`overdue` berechnet die View `runs_current` |
+| `boots` | normal | Konfiguration pro Boot (`info`): Firmware, Sensoren, LEDs |
+| `runs` | normal | Messreihen: Profil und Messablauf (`cfg`), `state` (`running`/`finished`), `end_reason`, `sd_imported_at`, verweist auf `boots`; `aborted`/`overdue` berechnet die View `runs_current` |
 | `run_events` | normal | Statushistorie der Messreihen |
 | `sessions` | normal | gemeinsam gestartete Messreihen mit Titel |
 | `run_tags` | normal | Historie der Key/Value-Tags pro Messreihe (aus `tag`), aktueller Stand per View |

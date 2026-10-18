@@ -18,7 +18,7 @@ Baut auf [ADR 0001](0001-rohdaten-db.md) und [ADR 0002](0002-rohdaten-db-spalten
 | SD-Import | eine Transaktion pro Datei; den Abschluss macht `processor` |
 | `imports` | Status `landed` → `complete`/`incomplete` (`failed` direkt); Zeilenzahlen außer `lines_total` per View; `device_id` entfällt |
 | Rollen | `ingestor` nur noch `INSERT` auf `raw_messages` und `imports`; neue Rolle `processor` |
-| Parser | `datenspec` v0.3.0 (Pydantic-Modelle, Schema `v2`); `v1` wird nicht gelesen, es gab nie Daten damit |
+| Parser | `datenspec` (Submodul, derzeit v0.4.0; Pydantic-Modelle, Schema `v2`); `v1` wird nicht gelesen, es gab nie Daten damit |
 | Neuaufbau | reproduzierbar: Pipeline-Zeitstempel aus `ts_received`; handgepflegte Daten in eigenen Tabellen; keine Handänderungen an Projektionen; `clock_corrections` gleicht `evaluator` wieder ab |
 | Ende einer Messreihe | `runs.state` nur `running`/`finished`; `aborted` (Beleg) und `overdue` (Frist + 20 min) berechnet eine View |
 | Migrationen | `001`–`006` werden direkt geändert, erlaubt bis zur ersten echten Messreihe (ADR 0001, E1) |

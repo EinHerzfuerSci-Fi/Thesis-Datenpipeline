@@ -1,4 +1,4 @@
-"""MQTT-Topics wie in ``datenspec.topics`` (Spec v0.3.0, ``architecture.md`` §4.1).
+"""MQTT-Topics wie in ``datenspec.topics`` (Spec v0.4.0, ``architecture.md`` §4.1).
 
 Kopie der Templates, die der Simulator braucht. Ein Test vergleicht sie mit
 ``datenspec.topics.TOPICS``, sobald das Paket installiert ist.

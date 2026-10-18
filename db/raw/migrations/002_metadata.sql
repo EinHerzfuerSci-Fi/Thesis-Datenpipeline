@@ -19,7 +19,6 @@ CREATE TABLE boots (
     fw text NULL,
     device_name text NULL,
     reset_cause text NULL,
-    sample_interval_ms integer NULL CHECK (sample_interval_ms > 0),
 
     has_ds18b20 boolean NULL,
     has_dht22 boolean NULL,
@@ -37,11 +36,6 @@ CREATE TABLE boots (
     led_blue_pin smallint NULL CHECK (led_blue_pin >= 0),
     led_vis_pin smallint NULL CHECK (led_vis_pin >= 0),
 
-    capture_sequence text[] NULL
-        CONSTRAINT boots_capture_sequence_values
-        CHECK (capture_sequence <@ ARRAY['dark', 'nir', 'blue', 'vis']),
-    capture_settle_ms integer NULL CHECK (capture_settle_ms >= 0),
-    capture_on_ms integer NULL CHECK (capture_on_ms >= 0),
     pio_hz integer NULL CHECK (pio_hz > 0),
     pio_prog text NULL,
     pwm_hz integer NULL CHECK (pwm_hz > 0),
@@ -67,8 +61,6 @@ CREATE TABLE boots (
     CONSTRAINT boots_info_complete CHECK (
         is_placeholder
         OR (fw IS NOT NULL
-            AND sample_interval_ms IS NOT NULL
-            AND capture_sequence IS NOT NULL
             AND ts_device IS NOT NULL
             AND ts_quality IS NOT NULL
             AND uptime_ms IS NOT NULL
@@ -107,6 +99,13 @@ CREATE TABLE runs (
     ts_quality_start ts_quality_t NULL,
     uptime_start_ms bigint NULL CHECK (uptime_start_ms >= 0),
     seq_start integer NULL CHECK (seq_start >= 0),
+    profile text NULL,
+    sample_interval_ms integer NULL CHECK (sample_interval_ms > 0),
+    capture_sequence text[] NULL
+        CONSTRAINT runs_capture_sequence_values
+        CHECK (capture_sequence <@ ARRAY['dark', 'nir', 'blue', 'vis']),
+    capture_settle_ms integer NULL CHECK (capture_settle_ms >= 0),
+    capture_on_ms integer NULL CHECK (capture_on_ms >= 0),
 
     stop_cmd_id uuid NULL,
     ts_end timestamptz NULL,
@@ -132,7 +131,12 @@ CREATE TABLE runs (
         OR (ts_start IS NOT NULL
             AND ts_quality_start IS NOT NULL
             AND uptime_start_ms IS NOT NULL
-            AND seq_start IS NOT NULL)
+            AND seq_start IS NOT NULL
+            AND profile IS NOT NULL
+            AND sample_interval_ms IS NOT NULL
+            AND capture_sequence IS NOT NULL
+            AND capture_settle_ms IS NOT NULL
+            AND capture_on_ms IS NOT NULL)
     ),
 
     CONSTRAINT runs_end_complete CHECK (

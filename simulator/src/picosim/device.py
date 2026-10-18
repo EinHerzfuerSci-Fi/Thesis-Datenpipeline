@@ -28,12 +28,19 @@ from picosim.faults import OK, Expect, FaultPlan, Outgoing
 from picosim.flash import Flash
 from picosim.manifest import BootTruth, Manifest, RunTruth
 from picosim.scheduler import Scheduler
-from picosim.sensors import LED_IDS, LED_PEAK_NM, Environment, SensorConfig, Sensors
+from picosim.sensors import (
+    LED_IDS,
+    LED_PEAK_NM,
+    Capture,
+    Environment,
+    SensorConfig,
+    Sensors,
+)
 
 log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
-"""Wert von ``v``: Spec v0.3.0 hat ``v2`` direkt geändert, ``v`` bleibt 2."""
+"""Wert von ``v``: Spec v0.3.0 und v0.4.0 haben ``v2`` direkt geändert, ``v`` bleibt 2."""
 
 
 @dataclass(frozen=True)
@@ -55,13 +62,43 @@ DEFAULT_ALARMS = (
 
 
 @dataclass(frozen=True)
+class Profile:
+    """Messprofil; ``cfg`` im run-Start (Spec 0.4.0)."""
+
+    sample_interval_ms: int = 1000
+    capture: Capture = field(default_factory=Capture)
+
+    def cfg(self) -> dict[str, Any]:
+        return {
+            "sample_interval_ms": self.sample_interval_ms,
+            "capture": {
+                "sequence": list(self.capture.sequence),
+                "settle_ms": self.capture.settle_ms,
+                "on_ms": self.capture.on_ms,
+            },
+        }
+
+
+DEFAULT_PROFILE = "standard"
+DEFAULT_PROFILES: dict[str, Profile] = {
+    DEFAULT_PROFILE: Profile(),
+    "fast_nir": Profile(
+        sample_interval_ms=250, capture=Capture(sequence=("dark", "nir"), on_ms=20)
+    ),
+}
+
+
+@dataclass(frozen=True)
 class PicoConfig:
     """Konfiguration eines simulierten Picos; ``info`` meldet sie bei jedem Boot."""
 
     name: str | None = None
     """``info.sys.device_name``; Standard ``pico-<Index>``."""
     fw: str = "0.3.0-sim"
-    sample_interval_ms: int = 1000
+    profiles: dict[str, Profile] = field(default_factory=lambda: dict(DEFAULT_PROFILES))
+    """Profildatei des Picos: Name → Einstellungen."""
+    default_profile: str = DEFAULT_PROFILE
+    """Profil bei ``cmd start`` mit ``profile = null`` und bei Start am Gerät."""
     default_dur_s: int = 600
     """Dauer bei ``cmd start`` mit ``dur = null``."""
     tele_interval_s: float = 60.0
@@ -79,6 +116,7 @@ class PicoConfig:
 @dataclass
 class ActiveRun:
     truth: RunTruth
+    profile: Profile
     start_t: float
     """Wahre Startzeit; Messzyklen liegen bei ``start_t + k · Intervall``."""
 
@@ -204,24 +242,39 @@ class SimPico:
     # Messreihen
 
     def start_run(
-        self, dur: int | None, session: str | None = None, cmd_id: str | None = None
+        self,
+        dur: int | None,
+        session: str | None = None,
+        cmd_id: str | None = None,
+        profile: str | None = None,
     ) -> int | None:
-        """Startet eine Messreihe; ``None``, wenn schon eine läuft oder der Pico aus ist."""
-        if not self.powered or self.run is not None:
+        """Startet eine Messreihe; ``None``, wenn schon eine läuft, der Pico aus ist
+        oder er das Profil nicht kennt. ``profile = None``: Standardprofil."""
+        name = self.config.default_profile if profile is None else profile
+        if not self.powered or self.run is not None or name not in self.config.profiles:
             return None
+        settings = self.config.profiles[name]
         truth = RunTruth(
             run=self.flash.take_run(),
             boot=self.boot,
             dur=dur,
             session=session,
             cmd_id=cmd_id,
+            profile=name,
             started_at=self.scheduler.now,
         )
         self.truth.runs.append(truth)
-        self.run = ActiveRun(truth, start_t=self.scheduler.now)
+        self.run = ActiveRun(truth, settings, start_t=self.scheduler.now)
         self._emit(
             "run",
-            {"ev": "start", "dur": dur, "session": session, "cmd_id": cmd_id},
+            {
+                "ev": "start",
+                "dur": dur,
+                "session": session,
+                "cmd_id": cmd_id,
+                "profile": name,
+                "cfg": settings.cfg(),
+            },
             run=truth.run,
         )
         self._log("info", "run", "run started", {"run": truth.run, "dur": dur})
@@ -257,7 +310,7 @@ class SimPico:
             return
         truth = self.run.truth
         seq = truth.n_data
-        m = self.sensors.measure(self.scheduler.now)
+        m = self.sensors.measure(self.scheduler.now, self.run.profile.capture)
         expect = OK
         if self._wrong_rom and m["ds18b20"] is not None:
             self._wrong_rom -= 1
@@ -268,7 +321,7 @@ class SimPico:
         self._emit("data", {"m": m}, run=run_id, seq=seq, expect=expect)
         truth.n_data += 1
         self._check_alarms(m, seq)
-        interval = self.clock.sim_delay(self.config.sample_interval_ms / 1000)
+        interval = self.clock.sim_delay(self.run.profile.sample_interval_ms / 1000)
         next_t = self.run.start_t + truth.n_data * interval
         self.scheduler.at(next_t, lambda: self._sample(gen, run_id))
 
@@ -289,11 +342,16 @@ class SimPico:
                     cmd_id, "rejected", f"run {self.run.run_id} is active", self.run_id
                 )
                 return
+            profile = cmd.get("profile")
+            if profile is not None and profile not in self.config.profiles:
+                self._ack(cmd_id, "rejected", f"unknown profile {profile}", self.run_id)
+                return
             dur = cmd.get("dur")
             run_id = self.start_run(
                 self.config.default_dur_s if dur is None else dur,
                 cmd.get("session"),
                 cmd_id,
+                profile,
             )
             self._ack(cmd_id, "ok", None, run_id)
         elif act == "stop":
@@ -553,7 +611,6 @@ class SimPico:
             "sys": {
                 "device_name": self.name,
                 "reset_cause": reset_cause,
-                "sample_interval_ms": self.config.sample_interval_ms,
             },
             "sensors": {
                 "ds18b20": cfg.ds18b20,
@@ -569,10 +626,9 @@ class SimPico:
                 {"id": led, "peak_nm": LED_PEAK_NM[led], "pin": 16 + i}
                 for i, led in enumerate(LED_IDS)
             ],
-            "capture": {
-                "sequence": list(cfg.sequence),
-                "settle_ms": cfg.settle_ms,
-                "on_ms": cfg.on_ms,
+            "profiles": {
+                "names": list(self.config.profiles),
+                "default": self.config.default_profile,
             },
             "pio": {"hz": 125_000_000, "prog": "1"},
             "pwm": {"hz": 20_000, "sync": True},

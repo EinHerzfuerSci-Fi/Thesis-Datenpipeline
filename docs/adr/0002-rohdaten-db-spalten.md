@@ -3,7 +3,7 @@
 Stand: 2026-10-02
 Status: angenommen
 
-Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen der Rohdaten-DB fest. Grundlage ist das Nachrichtenschema `v2` (`datenspec` v0.3.0, JSON-Schemas im Submodul [`external/Thesis-Datenspec/schemas/`](../../external/Thesis-Datenspec/schemas/)). Die Änderungen gegenüber `v1`, die für diese Entscheidungen nötig waren, stehen im Abschnitt [Schemaänderungen v1 → v2](#schemaänderungen-v1--v2).
+Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen der Rohdaten-DB fest. Grundlage ist das Nachrichtenschema `v2` (`datenspec` v0.4.0, JSON-Schemas im Submodul [`external/Thesis-Datenspec/schemas/`](../../external/Thesis-Datenspec/schemas/)). Die Änderungen gegenüber `v1`, die für diese Entscheidungen nötig waren, stehen im Abschnitt [Schemaänderungen v1 → v2](#schemaänderungen-v1--v2).
 
 **(angepasst durch ADR 0003)** Der Ingest ist ELT ([ADR 0003](0003-ingest-elt.md)): Die Ingest-Dienste (MQTT-Ingest, SD-Importer) schreiben nur `raw_messages` und `imports`; alle übrigen Tabellen schreibt `processor`. Wo dieses Dokument vom „Ingestor“ spricht, ist für alles außer dem Anlanden `processor` gemeint.
 
@@ -260,6 +260,7 @@ Zwei Tabellen, weil ein Befehl an `thesis/all/cmd` einen Ack pro Pico erzeugt.
 | `action` | `text`, `CHECK (action in ('start','stop'))` | `act` |
 | `dur_s` | `integer`, nullable, `CHECK (dur_s > 0)` | `dur`, nur bei `start`; `NULL` = Standarddauer des Picos |
 | `session_id` | `uuid`, nullable, FK `sessions` | `session`, nur bei `start` |
+| `profile` | `text`, nullable | `profile`, nur bei `start`; `NULL` = Standardprofil des Picos (seit v0.4.0). Welches Profil die Messreihe tatsächlich nutzte, steht in `runs.profile` |
 | `run_id` | `integer`, nullable | `run`, nur bei `stop`: die zu stoppende Messreihe |
 | `ts_sent` | `timestamptz` | `ts`, Sendezeit des Laptops |
 | `ts_received` | `timestamptz` | |
@@ -325,7 +326,6 @@ Konfiguration eines Boots aus `info`. Kommt einmal pro Boot, retained, und nach 
 | `fw` | `text`, nullable | `fw` |
 | `device_name` | `text`, nullable | `sys.device_name` |
 | `reset_cause` | `text`, nullable | `sys.reset_cause` |
-| `sample_interval_ms` | `integer`, nullable | `sys.sample_interval_ms` |
 | `has_ds18b20`, `has_dht22`, `has_tcs3448` | `boolean`, nullable | `sensors.*` |
 | `ds18b20_rom` | `text`, nullable, `CHECK` 16 Hex-Zeichen | **neu im Schema** |
 | `ds18b20_resolution_bits` | `smallint`, nullable, `CHECK between 9 and 12` | `ds18b20.resolution_bits` |
@@ -335,8 +335,6 @@ Konfiguration eines Boots aus `info`. Kommt einmal pro Boot, retained, und nach 
 | `led_blue_peak_nm` | `smallint`, nullable | `leds[id=blue].peak_nm` |
 | `led_vis_peak_nm` | `smallint`, nullable | `leds[id=vis].peak_nm`, immer `NULL` |
 | `led_nir_pin`, `led_blue_pin`, `led_vis_pin` | `smallint`, nullable, `CHECK (>= 0)` | `leds[id=…].pin`, GPIO-Nummer |
-| `capture_sequence` | `text[]`, nullable | `capture.sequence` |
-| `capture_settle_ms`, `capture_on_ms` | `integer`, nullable | `capture.*` |
 | `pio_hz` | `integer`, nullable | `pio.hz` |
 | `pio_prog` | `text`, nullable | `pio.prog` |
 | `pwm_hz` | `integer`, nullable | `pwm.hz` |
@@ -354,6 +352,7 @@ Die `info`-Spalten sind nullable, weil `processor` (**angepasst durch ADR 0003**
 | LEDs als feste Spalten, Reihenfolge als `text[]` (die LED-IDs sind fest) | Untertabelle `boot_leds`: flexibler, aber ein Join mehr. `jsonb`: nicht typisiert. |
 | GPIO-Pins der LEDs als Spalten `led_*_pin` (geändert 2026-09-30): vollständiges Abbild von `info`; welche Verdrahtung ein Boot hatte, ist direkt abfragbar | Pins nicht speichern, nur im Original in `raw_messages` (ursprüngliche Entscheidung); `info.leds[].pin` aus dem Schema entfernen |
 | ROM-ID des DS18B20 in `info`/`boots` | ROM-ID in jeder Messwertzeile: bei genau einem Sensor redundant |
+| `info.profiles` (Namen und Standardprofil, seit v0.4.0) nicht speichern (2026-10-18): was eine Messreihe tatsächlich nutzte, steht in `runs`; das Original bleibt in `raw_messages` | Spalten `profile_names text[]`, `profile_default text` |
 
 ### `runs`
 
@@ -373,6 +372,10 @@ Aus `k = run` mit `ev = start` bzw. `ev = end`. Die Zeile entsteht beim Start (o
 | `ts_quality_start`, `ts_quality_end` | `text`, nullable, `CHECK` wie `ts_quality` | |
 | `uptime_start_ms`, `uptime_end_ms` | `bigint`, nullable | `up` von Start bzw. Ende |
 | `seq_start`, `seq_end` | `integer`, nullable | `seq` der `run`-Datensätze (zählt pro Boot), für die Lückenprüfung dieses Typs |
+| `profile` | `text`, nullable | Start: `profile`, das tatsächlich genutzte Profil (seit v0.4.0) |
+| `sample_interval_ms` | `integer`, nullable, `CHECK (> 0)` | Start: `cfg.sample_interval_ms` (bis v0.3.0 `boots`, aus `info.sys`) |
+| `capture_sequence` | `text[]`, nullable, `CHECK` Werte aus `dark`, `nir`, `blue`, `vis` | Start: `cfg.capture.sequence` (bis v0.3.0 `boots`, aus `info.capture`) |
+| `capture_settle_ms`, `capture_on_ms` | `integer`, nullable, `CHECK (>= 0)` | Start: `cfg.capture.*` |
 | `state` | `text`, `CHECK (state in ('running','finished'))` | **angepasst durch ADR 0003:** ohne `aborted`, das die View `runs_current` berechnet |
 | `end_reason` | `text`, nullable, `CHECK (end_reason in ('duration','manual','error'))` | Ende: `reason` (**angepasst durch ADR 0003:** ohne `aborted`) |
 | `n_data` | `integer`, nullable | Ende: `n_data`; die `data`-`seq` der Messreihe laufen von 0 bis `n_data − 1` |
@@ -389,11 +392,11 @@ CHECK ((state = 'running'  AND end_reason IS NULL)
 
 Fängt Fehler in `processor` ab (**angepasst durch ADR 0003**); eine Zustandsänderung setzt beide Spalten in einem `UPDATE`.
 
-**Weitere Konsistenzregeln:** echte Messreihen haben die Start-Felder (`runs_start_complete`), `finished` hat die Ende-Felder und `n_data` (`runs_end_complete`), `running` hat keine Ende-Felder (`runs_running_without_end`), das Ende liegt nach dem Start (`uptime_end_ms >= uptime_start_ms`, `seq_end > seq_start`; Start und Ende sind `run`-Datensätze im selben Boot).
+**Weitere Konsistenzregeln:** echte Messreihen haben die Start-Felder einschließlich Profil und Einstellungen (`runs_start_complete`), `finished` hat die Ende-Felder und `n_data` (`runs_end_complete`), `running` hat keine Ende-Felder (`runs_running_without_end`), das Ende liegt nach dem Start (`uptime_end_ms >= uptime_start_ms`, `seq_end > seq_start`; Start und Ende sind `run`-Datensätze im selben Boot).
 
 **Ende nach `aborted`** (**angepasst durch ADR 0003**): `aborted` wird nicht mehr gespeichert, ein spätes Ende ist einfach `running` → `finished`. Ob eine laufende Messreihe in Wahrheit schon zu Ende ist, berechnet die View `runs_current` (`effective_state`: `aborted` bei neuerem Boot oder neuerer Messreihe desselben Picos, `overdue` bei `created_at` + `planned_duration_s` + 20 min < `now()`), siehe [ADR 0003, G](0003-ingest-elt.md#g-ende-einer-messreihe-aborted-und-overdue-berechnet). Die frühere Entscheidung „auf `finished` korrigieren, Zwischenstand in `run_events`“ entfällt damit.
 
-**Spaltenweises `UPDATE`:** `processor` (**angepasst durch ADR 0003**, vorher `ingestor`) bekommt `UPDATE` nur auf die Spalten, die er setzt (`GRANT UPDATE (is_placeholder, session_id, planned_duration_s, start_cmd_id, stop_cmd_id, ts_start, ts_quality_start, uptime_start_ms, seq_start, ts_end, ts_quality_end, uptime_end_ms, seq_end, state, end_reason, n_data, sd_imported_at) ON runs TO processor`). **(angepasst durch ADR 0003)** `runs.notes` entfällt; Notizen zu Messreihen stehen in der von Hand gepflegten Tabelle `run_notes (device_id, run_id, notes)`, PK `(device_id, run_id)`, ohne FK ([ADR 0003, F1](0003-ingest-elt.md#f1-handgepflegte-daten-in-eigenen-tabellen)). Handgepflegte Spalten in Tabellen von `processor` gibt es nicht mehr.
+**Spaltenweises `UPDATE`:** `processor` (**angepasst durch ADR 0003**, vorher `ingestor`) bekommt `UPDATE` nur auf die Spalten, die er setzt (`GRANT UPDATE (is_placeholder, session_id, planned_duration_s, start_cmd_id, stop_cmd_id, ts_start, ts_quality_start, uptime_start_ms, seq_start, profile, sample_interval_ms, capture_sequence, capture_settle_ms, capture_on_ms, ts_end, ts_quality_end, uptime_end_ms, seq_end, state, end_reason, n_data, sd_imported_at) ON runs TO processor`). **(angepasst durch ADR 0003)** `runs.notes` entfällt; Notizen zu Messreihen stehen in der von Hand gepflegten Tabelle `run_notes (device_id, run_id, notes)`, PK `(device_id, run_id)`, ohne FK ([ADR 0003, F1](0003-ingest-elt.md#f1-handgepflegte-daten-in-eigenen-tabellen)). Handgepflegte Spalten in Tabellen von `processor` gibt es nicht mehr.
 
 ### `run_events`
 
@@ -616,6 +619,18 @@ Umgesetzt im Schema-Repo, gesammelt in [`docs/spec-aenderungen.md`](../spec-aend
 | 4 | Konsistenzregeln wie in der DB: `info.sd.free ≤ info.sd.total`, `tele.buf.fill ≤ tele.buf.cap`, `tele.ntp.last_up ≤ up`, `peak_nm = null` für die vis-LED; Start und Ende einer Messreihe im selben Boot (dokumentiert, nicht prüfbar) | `CHECK`s in `boots`, `telemetry`, `runs` |
 
 Zusätzlich im Schema, ohne Gegenstück in der DB: `info.ds18b20.rom` ist genau dann gesetzt, wenn `sensors.ds18b20` wahr ist. `info.leds[].pin` bleibt im Schema und wird in `boots.led_*_pin` gespeichert.
+
+## Schemaänderungen in `datenspec` v0.4.0
+
+Messprofile, im Schema-Repo umgesetzt (nicht aus [`docs/spec-aenderungen.md`](../spec-aenderungen.md)). Wieder ohne Daten, daher `v2` direkt geändert; `v` bleibt 2. Die Migrationen `002`, `004` und `006` wurden direkt angepasst (2026-10-18).
+
+| # | Änderung | DB |
+|---|---|---|
+| 1 | `cmd start`: Pflichtfeld `profile` (Name `^[a-z0-9_]+$` oder `null` = Standardprofil); bei `stop` immer `null`. Ein unbekanntes Profil beantwortet der Pico mit `ack rejected` | `commands.profile`, `CHECK`: bei `stop` `NULL` |
+| 2 | `run` Start: Pflichtfelder `profile` (tatsächlich genutzt, nie `null`) und `cfg` (`sample_interval_ms`, `capture.sequence` mit genau einem `dark`, `capture.settle_ms`, `capture.on_ms`) | `runs.profile`, `runs.sample_interval_ms`, `runs.capture_*`; Pflicht in `runs_start_complete` |
+| 3 | `info`: `sys.sample_interval_ms` und `capture` entfernt; neue Pflichtgruppe `profiles` (`names`, `default`) | Spalten aus `boots` entfernt (auch aus `boots_info_complete`); `profiles` nicht gespeichert |
+
+Messintervall und Ablauf eines TCS3448-Zyklus gehören damit zur Messreihe, nicht mehr zum Boot: Ein Pico kann innerhalb eines Boots Messreihen mit verschiedenen Profilen fahren.
 
 ## Offene Punkte
 

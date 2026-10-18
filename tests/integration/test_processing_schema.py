@@ -202,7 +202,6 @@ def test_processor_schreibt_alle_tabellen(raw_db):
         )
         conn.execute(
             "UPDATE boots SET is_placeholder = false, fw = '0.3.0',"
-            " sample_interval_ms = 1000, capture_sequence = ARRAY['dark','nir'],"
             " ts_device = %s, ts_device_reported = %s, ts_quality = 'synced',"
             " uptime_ms = 0, ts_received = %s, source = 'mqtt', ds18b20_rom = %s"
             " WHERE device_id = %s AND boot_id = 0",
@@ -211,7 +210,10 @@ def test_processor_schreibt_alle_tabellen(raw_db):
         conn.execute(
             "UPDATE runs SET is_placeholder = false, session_id = %s,"
             " planned_duration_s = 60, start_cmd_id = %s, ts_start = %s,"
-            " ts_quality_start = 'synced', uptime_start_ms = 0, seq_start = 0"
+            " ts_quality_start = 'synced', uptime_start_ms = 0, seq_start = 0,"
+            " profile = 'standard', sample_interval_ms = 1000,"
+            " capture_sequence = ARRAY['dark','nir'], capture_settle_ms = 5,"
+            " capture_on_ms = 50"
             " WHERE device_id = %s AND run_id = 0",
             (session, cmd, TS, DEV),
         )

@@ -9,7 +9,7 @@ from typing import Annotated, NoReturn
 
 import typer
 
-from picosim.device import PicoConfig
+from picosim.device import DEFAULT_PROFILE, DEFAULT_PROFILES, PicoConfig, Profile
 from picosim.manifest import Manifest
 from picosim.scenarios import SCENARIOS
 from picosim.scheduler import Pace
@@ -90,7 +90,9 @@ def run(
 @app.command("listen")
 def listen_cmd(
     devices: Annotated[int, typer.Option(min=1, help="Anzahl Picos")] = 1,
-    sample_ms: Annotated[int, typer.Option(min=100, help="Messintervall")] = 1000,
+    sample_ms: Annotated[
+        int, typer.Option(min=100, help="Messintervall des Standardprofils")
+    ] = 1000,
     default_dur: Annotated[int, typer.Option(help="Dauer bei dur = null, in s")] = 600,
     host: Host = "localhost",
     port: Port = 1883,
@@ -100,7 +102,13 @@ def listen_cmd(
     manifest: Annotated[Path | None, typer.Option(help="Manifest als JSON")] = None,
 ) -> None:
     """Picos in Echtzeit, die auf Befehle der echten Laptop-CLI warten (Strg+C beendet)."""
-    config = PicoConfig(sample_interval_ms=sample_ms, default_dur_s=default_dur)
+    config = PicoConfig(
+        profiles={
+            **DEFAULT_PROFILES,
+            DEFAULT_PROFILE: Profile(sample_interval_ms=sample_ms),
+        },
+        default_dur_s=default_dur,
+    )
     mqtt = MqttOptions(host, port, persistent_session=not clean_session)
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_args: stop.set())

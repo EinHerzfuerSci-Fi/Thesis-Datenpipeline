@@ -60,15 +60,17 @@ def test_manual_stop_uses_default_duration_and_stop_command(offline: Offline) ->
 
 def test_command_rejections(offline: Offline) -> None:
     manifest = offline("command_rejections")
-    first, second, stop = _commands(manifest)
+    unknown, first, second, stop = _commands(manifest)
     acks = _by_kind(manifest, "ack")
     assert [(a["cmd_id"], a["res"]) for a in acks] == [
+        (unknown["id"], "rejected"),
         (first["id"], "ok"),
         (second["id"], "rejected"),
         (stop["id"], "rejected"),
     ]
-    assert all(a["run"] == 0 for a in acks)
-    assert all(a["msg"] for a in acks[1:])
+    assert acks[0]["run"] is None
+    assert all(a["run"] == 0 for a in acks[1:])
+    assert all(a["msg"] for a in acks if a["res"] == "rejected")
 
 
 def test_reboot_ends_run_without_end_record(offline: Offline) -> None:

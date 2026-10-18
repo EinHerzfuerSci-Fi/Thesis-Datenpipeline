@@ -44,14 +44,24 @@ class Laptop:
         return session_id
 
     def start(
-        self, dev: str | None = None, dur: int | None = None, session: str | None = None
+        self,
+        dev: str | None = None,
+        dur: int | None = None,
+        session: str | None = None,
+        profile: str | None = None,
     ) -> str:
         """``cmd start`` an einen Pico bzw. mit ``dev = None`` an alle."""
-        body = {"act": "start", "dur": dur, "session": session, "run": None}
+        body = {
+            "act": "start",
+            "dur": dur,
+            "session": session,
+            "profile": profile,
+            "run": None,
+        }
         return self._command(dev, body)
 
     def stop(self, dev: str, run: int) -> str:
-        body = {"act": "stop", "dur": None, "session": None, "run": run}
+        body = {"act": "stop", "dur": None, "session": None, "profile": None, "run": run}
         return self._command(dev, body)
 
     def annotate(

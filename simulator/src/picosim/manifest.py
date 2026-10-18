@@ -46,6 +46,7 @@ class RunTruth:
     dur: int | None
     session: str | None
     cmd_id: str | None
+    profile: str
     started_at: float
     n_data: int = 0
     ended_at: float | None = None

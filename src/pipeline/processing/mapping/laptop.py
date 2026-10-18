@@ -28,6 +28,7 @@ def map_cmd(tx: Tx, message: CmdStart | CmdStop) -> Effects:
             "action": message.action,
             "dur_s": message.duration,
             "session_id": session,
+            "profile": message.profile,
             "run_id": message.run,
             "ts_sent": unix_seconds(message.timestamp),
             "ts_received": tx.row.ts_received,

@@ -93,6 +93,7 @@ def test_cmd_ziel_aus_dem_topic():
         "act": "stop",
         "dur": None,
         "session": None,
+        "profile": None,
         "run": 3,
         "ts": 1.0,
     }
