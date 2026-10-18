@@ -416,7 +416,7 @@ Der gesamte Stack läuft mit Docker Compose:
 
 | Befehl | macht |
 |---|---|
-| `build` | Image bauen; braucht das Submodul `external/Thesis-Datenspec` (sonst Abbruch mit Hinweis), setzt `GIT_COMMIT` aus `git describe --always --dirty` (Bauen mit offenen Änderungen erlaubt, Version trägt dann `-dirty`) |
+| `build` | Image bauen; holt vorher das Submodul `external/Thesis-Datenspec`, falls es fehlt (Warnung, wenn es nicht auf dem festgehaltenen Commit steht), setzt `GIT_COMMIT` aus `git describe --always --dirty` (Bauen mit offenen Änderungen erlaubt, Version trägt dann `-dirty`) |
 | `up` | Passwortdatei des Brokers aus `.env` erzeugen (außer bei `MQTT_AUTH=off`), Infrastruktur starten (DBs, Broker, Grafana, Prometheus) und auf `healthy` warten |
 | `mqtt-users` | Benutzer des Brokers aus `.env` übernehmen (`data/mqtt/passwd`), laufenden Broker neu starten ([ADR 0007](adr/0007-mqtt-zugriff.md)) |
 | `migrate` | `migrate` im Container ausführen |

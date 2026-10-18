@@ -25,9 +25,9 @@ Wo sich die Shells unterscheiden, stehen beide Varianten da. Details zur Archite
   auch OrbStack)
 - [uv](https://docs.astral.sh/uv/); Python 3.14 holt uv bei Bedarf selbst
 - git
-- Zugriff auf das private Repo `EinHerzfuerSci-Fi/Thesis-Datenspec` (Paket `datenspec`)
-  über die normalen git-Zugangsdaten (Schlüsselbund, Git Credential Manager o. ä.); es ist
-  als Submodul unter `external/Thesis-Datenspec` eingebunden.
+- Das Spec-Repo [`EinHerzfuerSci-Fi/Thesis-Datenspec`](https://github.com/EinHerzfuerSci-Fi/Thesis-Datenspec)
+  (Paket `datenspec`) ist öffentlich und als Submodul unter `external/Thesis-Datenspec`
+  eingebunden; Zugangsdaten sind nicht nötig.
 
 ### Einmalig
 
@@ -64,7 +64,7 @@ Wo sich die Shells unterscheiden, stehen beide Varianten da. Details zur Archite
 
 ### Image bauen
 
-`datenspec` wird aus dem Submodul ins Image gebaut; ein Token ist nicht nötig.
+`datenspec` wird aus dem Submodul ins Image gebaut; fehlt es, holt `build` es vorher selbst.
 
 ```bash
 uv run tools/dev.py build

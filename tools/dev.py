@@ -17,6 +17,8 @@ from pipeline.common.mqtt_auth import MqttUsersError, hash_password_file, users_
 from pipeline.common.version import git_commit
 
 ROOT = Path(__file__).resolve().parent.parent
+# Spec-Repo (öffentlich), Quelle von datenspec im Image und in .venv.
+DATENSPEC = Path("external") / "Thesis-Datenspec"
 # Gehashte Passwörter des Brokers; Compose bindet data/mqtt/ in den Broker ein.
 MQTT_PASSWD = ROOT / "data" / "mqtt" / "passwd"
 
@@ -43,15 +45,32 @@ def python_module(*args: str) -> None:
     run(sys.executable, "-m", *args)
 
 
-@app.command()
-def build() -> None:
-    """Image bauen; datenspec kommt aus dem Submodul external/Thesis-Datenspec."""
-    if not (ROOT / "external" / "Thesis-Datenspec" / "pyproject.toml").exists():
+def ensure_datenspec() -> None:
+    """Submodul des Spec-Repos auschecken, falls es fehlt; warnen, wenn es nicht auf dem
+    im Repo festgehaltenen Commit steht (dann baut das Image diesen anderen Stand)."""
+    if not (ROOT / DATENSPEC / "pyproject.toml").exists():
+        run("git", "submodule", "update", "--init", DATENSPEC.as_posix())
+        return
+    status = subprocess.run(
+        ["git", "submodule", "status", DATENSPEC.as_posix()],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    if status.startswith("+"):
         typer.echo(
-            "Submodul external/Thesis-Datenspec fehlt: git submodule update --init",
+            f"Warnung: {DATENSPEC.as_posix()} steht auf {status.split()[0].lstrip('+')[:7]} "
+            "statt auf dem festgehaltenen Commit; zurücksetzen mit "
+            f"git submodule update {DATENSPEC.as_posix()}",
             err=True,
         )
-        raise typer.Exit(1)
+
+
+@app.command()
+def build() -> None:
+    """Image bauen; holt vorher das Submodul external/Thesis-Datenspec (datenspec)."""
+    ensure_datenspec()
     commit = git_commit()
     typer.echo(f"Git-Stand im Image: {commit}", err=True)
     # Alle Pipeline-Dienste nutzen dasselbe Image; es entsteht über migrate.
