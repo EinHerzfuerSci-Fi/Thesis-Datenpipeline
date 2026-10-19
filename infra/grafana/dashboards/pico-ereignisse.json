@@ -1,0 +1,1004 @@
+{
+  "uid": "pico-ereignisse",
+  "title": "Pico-Ereignisse",
+  "description": "Logs, Fehler und Alarme der Picos aus der Rohdaten-DB (logs, errors, alerts). Zeitachse ist ts_device; „Zeit“ zeigt, ob der Zeitstempel synchronisiert oder geschätzt ist.",
+  "tags": [
+    "picos",
+    "logs",
+    "alarme"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "10s",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "5s",
+      "10s",
+      "30s",
+      "1m",
+      "5m"
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "device",
+        "label": "Pico",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "rohdaten"
+        },
+        "query": "SELECT device_id AS __value, coalesce(device_name, device_id) AS __text\nFROM devices_current ORDER BY 2",
+        "definition": "SELECT device_id AS __value, coalesce(device_name, device_id) AS __text FROM devices_current ORDER BY 2",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 0
+      },
+      {
+        "name": "source",
+        "label": "Quelle",
+        "type": "custom",
+        "query": "mqtt,sd",
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "selected": true,
+          "text": "mqtt",
+          "value": "mqtt"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "mqtt",
+            "value": "mqtt"
+          },
+          {
+            "selected": false,
+            "text": "sd",
+            "value": "sd"
+          }
+        ]
+      },
+      {
+        "name": "level",
+        "label": "Log-Level",
+        "type": "custom",
+        "query": "debug,info,warn,error",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [
+          {
+            "selected": false,
+            "text": "debug",
+            "value": "debug"
+          },
+          {
+            "selected": false,
+            "text": "info",
+            "value": "info"
+          },
+          {
+            "selected": false,
+            "text": "warn",
+            "value": "warn"
+          },
+          {
+            "selected": false,
+            "text": "error",
+            "value": "error"
+          }
+        ]
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Überblick",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "stat",
+      "title": "Aktive Alarme",
+      "description": "Alarme, deren jüngster Zustand je Pico und alert_id „raised“ ist (alerts_current), unabhängig vom Zeitraum.",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS n FROM alerts_current\nWHERE state = 'raised' AND device_id = ANY (ARRAY[${device:sqlstring}]::text[])"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "stat",
+      "title": "Fehler im Zeitraum",
+      "description": "Anzahl errors-Datensätze im Zeitraum (Pico, Quelle).",
+      "gridPos": {
+        "x": 6,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS n FROM errors x WHERE $__timeFilter(x.ts_device)\n  AND x.source = ${source:sqlstring}\n  AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[])"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "stat",
+      "title": "Warnungen im Zeitraum",
+      "description": "Logs mit level = warn im Zeitraum.",
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS n FROM logs x WHERE $__timeFilter(x.ts_device)\n  AND x.source = ${source:sqlstring}\n  AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[]) AND x.level = 'warn'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 5,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "stat",
+      "title": "Betroffene Picos",
+      "description": "Picos mit mindestens einem Fehler, einem warn/error-Log oder einem ausgelösten Alarm im Zeitraum.",
+      "gridPos": {
+        "x": 18,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(DISTINCT device_id) AS n FROM (\n  SELECT x.device_id FROM errors x WHERE $__timeFilter(x.ts_device)\n  AND x.source = ${source:sqlstring}\n  AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  UNION ALL SELECT x.device_id FROM logs x WHERE $__timeFilter(x.ts_device)\n  AND x.source = ${source:sqlstring}\n  AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[]) AND x.level IN ('warn', 'error')\n  UNION ALL SELECT x.device_id FROM alerts x WHERE $__timeFilter(x.ts_device)\n  AND x.source = ${source:sqlstring}\n  AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[]) AND x.state = 'raised'\n) e"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 6,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Ereignisse über Zeit",
+      "description": "Fehler, warn/error-Logs und ausgelöste Alarme je Panel-Intervall ($__interval), gestapelt, über ts_device.",
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(x.ts_device, $__interval), 'Fehler' AS metric, count(*) AS n\nFROM errors x WHERE $__timeFilter(x.ts_device)\n  AND x.source = ${source:sqlstring}\n  AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[]) GROUP BY 1, 2\nUNION ALL\nSELECT $__timeGroupAlias(x.ts_device, $__interval), 'Log ' || x.level, count(*)\nFROM logs x WHERE $__timeFilter(x.ts_device)\n  AND x.source = ${source:sqlstring}\n  AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[]) AND x.level IN ('warn', 'error') GROUP BY 1, 2\nUNION ALL\nSELECT $__timeGroupAlias(x.ts_device, $__interval), 'Alarm ausgelöst', count(*)\nFROM alerts x WHERE $__timeFilter(x.ts_device)\n  AND x.source = ${source:sqlstring}\n  AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[]) AND x.state = 'raised' GROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Fehler"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Log error"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "dark-red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Log warn"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Alarm ausgelöst"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "row",
+      "title": "Alarme",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 8,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "table",
+      "title": "Aktive Alarme",
+      "description": "Jüngster Zustand je Pico und alert_id ist „raised“ (alerts_current). Wert und Schwelle wie vom Pico gemeldet.",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT x.ts_device AS \"Seit\", coalesce(d.device_name, x.device_id) AS \"Pico\", x.alert_id AS \"Alarm\", x.sev AS \"Schwere\",\n  x.src AS \"Sensor\", x.val AS \"Wert\", x.thr AS \"Schwelle\", x.run_id AS \"Run\"\nFROM alerts_current x LEFT JOIN devices_current d USING (device_id)\nWHERE x.state = 'raised' AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nORDER BY 1 DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true,
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Schwere"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "warn": {
+                        "color": "orange",
+                        "index": 0
+                      },
+                      "crit": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Seit",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "table",
+      "title": "Alarmverlauf",
+      "description": "Alle Alarm-Übergänge (raised/cleared) im Zeitraum, neueste zuerst. ref_seq verweist auf den data-Datensatz der Messreihe, der den Übergang ausgelöst hat.",
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT x.ts_device AS \"Zeitpunkt\", x.ts_quality AS \"Zeit\", coalesce(d.device_name, x.device_id) AS \"Pico\",\n  x.alert_id AS \"Alarm\", x.state AS \"Zustand\", x.sev AS \"Schwere\", x.src AS \"Sensor\",\n  x.val AS \"Wert\", x.thr AS \"Schwelle\", x.run_id AS \"Run\", x.ref_seq AS \"ref_seq\",\n  x.boot_id AS \"Boot\"\nFROM alerts x LEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(x.ts_device)\n  AND x.source = ${source:sqlstring}\n  AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nORDER BY x.ts_device DESC, x.seq DESC\nLIMIT 500"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true,
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zustand"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "raised": {
+                        "color": "red",
+                        "index": 0,
+                        "text": "ausgelöst"
+                      },
+                      "cleared": {
+                        "color": "green",
+                        "index": 1,
+                        "text": "aufgehoben"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Schwere"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "warn": {
+                        "color": "orange",
+                        "index": 0
+                      },
+                      "crit": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zeit"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "synced": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "estimated": {
+                        "color": "orange",
+                        "index": 1,
+                        "text": "geschätzt"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Zeitpunkt",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "Fehler",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 11,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "table",
+      "title": "Fehler",
+      "description": "errors-Datensätze im Zeitraum, neueste zuerst (max. 500). code und module_state wie vom Pico gemeldet.",
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT x.ts_device AS \"Zeitpunkt\", x.ts_quality AS \"Zeit\", coalesce(d.device_name, x.device_id) AS \"Pico\",\n  x.module AS \"Modul\", x.reason AS \"Grund\", x.code AS \"Code\",\n  x.module_state AS \"Modulzustand\", x.run_id AS \"Run\", x.boot_id AS \"Boot\"\nFROM errors x LEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(x.ts_device)\n  AND x.source = ${source:sqlstring}\n  AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nORDER BY x.ts_device DESC, x.seq DESC\nLIMIT 500"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true,
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zeit"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "synced": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "estimated": {
+                        "color": "orange",
+                        "index": 1,
+                        "text": "geschätzt"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Grund"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 360
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Zeitpunkt",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "Logs",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 13,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "table",
+      "title": "Logs",
+      "description": "logs-Datensätze im Zeitraum, gefiltert nach Level, neueste zuerst (max. 1000). Kontext ist das context-Objekt des Picos als JSON.",
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 24,
+        "h": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT x.ts_device AS \"Zeitpunkt\", x.ts_quality AS \"Zeit\", coalesce(d.device_name, x.device_id) AS \"Pico\",\n  x.level AS \"Level\", x.module AS \"Modul\", x.message AS \"Nachricht\",\n  x.context::text AS \"Kontext\", x.run_id AS \"Run\", x.boot_id AS \"Boot\"\nFROM logs x LEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(x.ts_device)\n  AND x.source = ${source:sqlstring}\n  AND x.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND x.level = ANY (ARRAY[${level:sqlstring}]::text[])\nORDER BY x.ts_device DESC, x.seq DESC\nLIMIT 1000"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true,
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Level"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "debug": {
+                        "color": "text",
+                        "index": 0
+                      },
+                      "info": {
+                        "color": "blue",
+                        "index": 1
+                      },
+                      "warn": {
+                        "color": "orange",
+                        "index": 2
+                      },
+                      "error": {
+                        "color": "red",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zeit"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "synced": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "estimated": {
+                        "color": "orange",
+                        "index": 1,
+                        "text": "geschätzt"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Nachricht"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 420
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Zeitpunkt",
+            "desc": true
+          }
+        ]
+      }
+    }
+  ]
+}
