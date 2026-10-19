@@ -1,7 +1,7 @@
 {
   "uid": "leitstand",
   "title": "Leitstand",
-  "description": "Kompakte Übersicht für den Messbetrieb: Befehle senden, Zustand der Pipeline-Dienste, Zeitsynchronisation der Picos, letzte Spektren und laufende Messreihen. Einzelheiten in den Dashboards Befehle, Pipeline-Gesundheit, Zeitsynchronisation und Messwerte live.",
+  "description": "Kompakte Übersicht für den Messbetrieb: Befehle senden, Zustand der Pipeline-Dienste, Zeitsynchronisation der Picos, letzte Spektren, aktuelle Warnungen und Fehler der Picos und laufende Messreihen. Einzelheiten in den Dashboards Befehle, Pico-Ereignisse, Pipeline-Gesundheit, Zeitsynchronisation und Messwerte live.",
   "tags": [
     "picos",
     "übersicht"
@@ -26,6 +26,15 @@
       "title": "Befehle",
       "type": "link",
       "url": "/d/befehle",
+      "keepTime": true,
+      "includeVars": false,
+      "icon": "dashboard",
+      "targetBlank": false
+    },
+    {
+      "title": "Pico-Ereignisse",
+      "type": "link",
+      "url": "/d/pico-ereignisse",
       "keepTime": true,
       "includeVars": false,
       "icon": "dashboard",
@@ -670,6 +679,151 @@
       }
     },
     {
+      "id": 7,
+      "type": "table",
+      "title": "Aktuelle Warnungen und Fehler",
+      "description": "Aktive Alarme (alerts_current, unabhängig vom Zeitraum) zuerst, darunter Fehler (errors) und Logs mit level warn/error per MQTT im Zeitraum, neueste zuerst (max. 50). Einzelheiten und Filter im Dashboard „Pico-Ereignisse“.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT m.\"Zeitpunkt\", coalesce(d.device_name, m.device_id) AS \"Pico\", m.\"Art\", m.\"Modul\", m.\"Meldung\"\nFROM (\n  SELECT a.ts_device AS \"Zeitpunkt\", a.device_id, 'Alarm ' || a.sev AS \"Art\", a.src AS \"Modul\",\n    a.alert_id || ': ' || coalesce(a.val::text, '?') || ' (Schwelle ' || coalesce(a.thr::text, '?') || ')' AS \"Meldung\"\n  FROM alerts_current a\n  WHERE a.state = 'raised'\n  UNION ALL\n  SELECT e.ts_device, e.device_id, 'Fehler', e.module,\n    e.reason || coalesce(' [' || e.code || ']', '')\n  FROM errors e\n  WHERE e.source = 'mqtt' AND $__timeFilter(e.ts_device)\n  UNION ALL\n  SELECT l.ts_device, l.device_id, CASE l.level WHEN 'error' THEN 'Fehler' ELSE 'Warnung' END, l.module, l.message\n  FROM logs l\n  WHERE l.source = 'mqtt' AND l.level IN ('warn', 'error') AND $__timeFilter(l.ts_device)\n) m\nLEFT JOIN devices_current d USING (device_id)\nORDER BY (m.\"Art\" LIKE 'Alarm%') DESC, m.\"Zeitpunkt\" DESC\nLIMIT 50"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "Keine Warnungen oder Fehler"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Art"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "Alarm crit": {
+                        "color": "red",
+                        "index": 0,
+                        "text": "Alarm (kritisch)"
+                      },
+                      "Alarm warn": {
+                        "color": "orange",
+                        "index": 1,
+                        "text": "Alarm"
+                      },
+                      "Fehler": {
+                        "color": "red",
+                        "index": 2
+                      },
+                      "Warnung": {
+                        "color": "orange",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zeitpunkt"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Art"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pico"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Modul"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "links": [
+        {
+          "title": "Pico-Ereignisse",
+          "url": "/d/pico-ereignisse?${__url_time_range}"
+        }
+      ]
+    },
+    {
       "id": 6,
       "type": "table",
       "title": "Laufende Messreihen",
@@ -680,7 +834,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 21,
+        "y": 28,
         "w": 24,
         "h": 7
       },
