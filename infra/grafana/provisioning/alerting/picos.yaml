@@ -1,0 +1,55 @@
+# Alarme der Picos als Grafana-Alarme (Dashboard „Pico-Ereignisse“). Spiegelt die alerts der
+# Picos: Schwellen entscheidet der Pico, Grafana zeigt nur den Zustand. Ohne Kontaktpunkt
+# erscheinen die Alarme nur in Grafana (Alerting → Alert rules).
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: "picos-alarme"
+    folder: "Thesis"
+    interval: "1m"
+    rules:
+      - uid: "pico-alarm"
+        title: "Pico-Alarm"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "rohdaten"
+            model:
+              refId: "A"
+              # Je Pico und alert_id der jüngste Zustand (alerts_current); eine Alarm-Instanz
+              # je Zeile, Textspalten werden Labels. aktiv = 1 nur, solange der Zustand
+              # raised ist und höchstens 15 min alt (ts_device): Ein Pico, der ausfällt,
+              # ohne cleared zu melden, hält den Alarm so nicht ewig fest. Abgelaufene und
+              # aufgehobene Alarme bleiben als 0 in der Abfrage, damit Grafana sie auflöst.
+              rawSql: "SELECT a.device_id AS pico, coalesce(d.device_name, a.device_id) AS name,\n       a.alert_id AS alarm, a.sev AS schwere,\n       (a.state = 'raised' AND a.ts_device > now() - interval '15 minutes')::int AS aktiv\nFROM alerts_current a\nLEFT JOIN devices_current d USING (device_id)"
+              format: "table"
+              rawQuery: true
+              editorMode: "code"
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 0
+        dashboardUid: "pico-ereignisse"
+        panelId: 8
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "0s"
+        annotations:
+          summary: "Pico {{ index .Labels \"name\" }}: Alarm {{ index .Labels \"alarm\" }} ({{ index .Labels \"schwere\" }}) ausgelöst."
+        labels:
+          bereich: "picos"
