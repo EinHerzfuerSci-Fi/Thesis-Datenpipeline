@@ -1,0 +1,861 @@
+{
+  "uid": "leitstand",
+  "title": "Leitstand",
+  "description": "Kompakte Übersicht für den Messbetrieb: Befehle senden, Zustand der Pipeline-Dienste, Zeitsynchronisation der Picos, letzte Spektren und laufende Messreihen. Einzelheiten in den Dashboards Befehle, Pipeline-Gesundheit, Zeitsynchronisation und Messwerte live.",
+  "tags": [
+    "picos",
+    "übersicht"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "10s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Befehle",
+      "type": "link",
+      "url": "/d/befehle",
+      "keepTime": true,
+      "includeVars": false,
+      "icon": "dashboard",
+      "targetBlank": false
+    },
+    {
+      "title": "Pipeline-Gesundheit",
+      "type": "link",
+      "url": "/d/pipeline-gesundheit",
+      "keepTime": true,
+      "includeVars": false,
+      "icon": "dashboard",
+      "targetBlank": false
+    },
+    {
+      "title": "Zeitsynchronisation",
+      "type": "link",
+      "url": "/d/zeitsynchronisation",
+      "keepTime": true,
+      "includeVars": false,
+      "icon": "dashboard",
+      "targetBlank": false
+    },
+    {
+      "title": "Messwerte live",
+      "type": "link",
+      "url": "/d/messwerte-live",
+      "keepTime": true,
+      "includeVars": false,
+      "icon": "dashboard",
+      "targetBlank": false
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "volkovlabs-form-panel",
+      "title": "Befehl senden",
+      "description": "Start oder Stopp an die gewählten Picos, je Pico ein eigener Befehl (eine cmd_id). Stopp sucht die laufende Messreihe je Pico selbst (runs_current); eine eben gestartete erscheint erst nach einigen Sekunden. Dauer, Profil und Session gelten nur für Start; leerer Titel = keine Session. Einzelheiten je Befehl im Dashboard „Befehle“.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 12
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT device_id,\n       coalesce(device_name, device_id) || coalesce(' (' || status || ')', '') AS label\nFROM devices_current\nORDER BY 2"
+        }
+      ],
+      "options": {
+        "initial": {
+          "method": "-"
+        },
+        "update": {
+          "method": "datasource",
+          "datasource": "cmd-bridge",
+          "payloadMode": "custom",
+          "code": "// Antwort der Bridge über Infinity (docs/adr/0011-befehls-bridge.md, C-2). Ohne\n// diesen Code meldet Business Forms jede Antwort als Erfolg, auch 400 und 503. Bei\n// 4xx/5xx reicht Infinity nur den Status weiter, nicht den Body der Bridge; die\n// Einzelheiten stehen im Log von cmd-bridge.\nconst response = context.panel.response;\nconst frame = response && response.data ? response.data[0] : undefined;\nconst custom = frame && frame.meta ? frame.meta.custom : undefined;\nconst code = custom ? custom.responseCodeFromServer : undefined;\nconst errors = {\n  400: 'Ungültige Anfrage, nichts gesendet. Einzelheiten im Log von cmd-bridge.',\n  401: 'Token abgewiesen, nichts gesendet. Datenquelle cmd-bridge prüfen (CMD_BRIDGE_TOKEN).',\n  503: 'Broker oder Rohdaten-DB nicht erreichbar, nichts gesendet.',\n};\nif (!response || response.error) {\n  const detail = response && response.error ? response.error.message : 'keine Antwort';\n  context.grafana.notifyError(['Befehl', errors[code] || 'Fehler: ' + detail]);\n  return;\n}\n// root_selector results: eine Zeile je Gerät.\nconst field = frame ? frame.fields.find((f) => f.name === 'status') : undefined;\nconst statuses = field ? Array.from(field.values) : [];\nconst count = (s) => statuses.filter((x) => x === s).length;\nconst sent = count('sent');\nconst idle = count('no_active_run');\nconst failed = count('error');\nlet text = sent + ' gesendet';\nif (idle) text += ', ' + idle + ' ohne laufende Messreihe (nichts gesendet)';\nif (failed) text += ', ' + failed + ' nicht gesendet (Log von cmd-bridge)';\nif (failed) {\n  context.grafana.notifyError(['Befehl', text]);\n} else if (idle) {\n  context.grafana.notifyWarning(['Befehl', text]);\n} else {\n  context.grafana.notifySuccess(['Befehl', text]);\n}\n// Tabellen neu laden, sobald Ingest und processor den Befehl verarbeitet haben.\nsetTimeout(() => context.grafana.refresh(), 2000);",
+          "getPayload": "// Felder -> Body von POST /commands (docs/adr/0011-befehls-bridge.md, C und H).\nconst v = {};\ncontext.panel.elements.forEach((e) => {\n  v[e.id] = e.value === '' ? null : e.value;\n});\nconst start = v.act === 'start';\nconst payload = {\n  devices: v.devices || [],\n  act: v.act,\n  dur: start && v.dur ? v.dur : null,\n  profile: start ? v.profile : null,\n  // Leerer Titel = keine Session.\n  new_session: start && v.session_title\n    ? { title: v.session_title, variety: v.session_variety }\n    : null,\n};\n// Business Forms setzt ${payload} als Text in das JSON der Abfrage ein: doppelt\n// kodieren, äußere Anführungszeichen weg (ADR 0011, G).\nreturn JSON.stringify(JSON.stringify(payload)).slice(1, -1);",
+          "payload": {
+            "refId": "A",
+            "type": "json",
+            "source": "url",
+            "parser": "backend",
+            "format": "table",
+            "root_selector": "results",
+            "url": "http://cmd-bridge:8080/commands",
+            "url_options": {
+              "method": "POST",
+              "body_type": "raw",
+              "body_content_type": "application/json",
+              "data": "${payload}"
+            }
+          }
+        },
+        "submit": {
+          "text": "Senden",
+          "variant": "primary"
+        },
+        "elements": [
+          {
+            "id": "devices",
+            "title": "Picos",
+            "type": "multiselect",
+            "labelWidth": 16,
+            "tooltip": "Je Pico ein eigener Befehl; nie thesis/all/cmd.",
+            "optionsSource": "Query",
+            "queryOptions": {
+              "source": "A",
+              "value": "device_id",
+              "label": "label"
+            },
+            "options": [],
+            "value": []
+          },
+          {
+            "id": "act",
+            "title": "Aktion",
+            "type": "radio",
+            "optionsSource": "Custom",
+            "labelWidth": 16,
+            "tooltip": "Stopp sucht die laufende Messreihe je Pico selbst; Dauer, Profil und Session gelten nur für Start.",
+            "options": [
+              {
+                "value": "start",
+                "label": "Start"
+              },
+              {
+                "value": "stop",
+                "label": "Stopp"
+              }
+            ],
+            "value": "start"
+          },
+          {
+            "id": "dur",
+            "title": "Dauer (s)",
+            "type": "number",
+            "labelWidth": 16,
+            "tooltip": "Leer = Standarddauer des Picos.",
+            "value": 600
+          },
+          {
+            "id": "profile",
+            "title": "Profil",
+            "type": "string",
+            "labelWidth": 16,
+            "tooltip": "Leer = Standardprofil; nur a-z, 0-9 und _.",
+            "value": ""
+          },
+          {
+            "id": "session_title",
+            "title": "Session-Titel",
+            "type": "string",
+            "labelWidth": 16,
+            "tooltip": "Legt vor den Starts eine neue Session an; leer = keine Session.",
+            "value": ""
+          },
+          {
+            "id": "session_variety",
+            "title": "Session-Art",
+            "type": "select",
+            "labelWidth": 16,
+            "tooltip": "Gilt für alle Messreihen der neuen Session.",
+            "optionsSource": "Custom",
+            "options": [
+              {
+                "value": "normal",
+                "label": "normal"
+              },
+              {
+                "value": "calibration",
+                "label": "calibration"
+              },
+              {
+                "value": "functional",
+                "label": "functional"
+              },
+              {
+                "value": "flowrate",
+                "label": "flowrate"
+              }
+            ],
+            "value": "normal"
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Pipeline-Dienste",
+      "description": "Erreichbarkeit laut Prometheus (up), Verbindung der Dienste zum Broker und zur DB sowie ob der processor verarbeitet (nicht nach Trigger-Fehler angehalten, ADR 0003 B5). Einzelheiten im Dashboard „Pipeline-Gesundheit“.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 12
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "up{job=\"pipeline\"}",
+          "legendFormat": "{{instance}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "pipeline_mqtt_connected",
+          "legendFormat": "{{instance}} → Broker"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "pipeline_db_connected",
+          "legendFormat": "{{instance}} → {{database}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "D",
+          "expr": "1 - pipeline_processing_halted",
+          "legendFormat": "{{instance}} verarbeitet"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "weg",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "ok",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "noValue": "weg"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "wideLayout": true
+      }
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Zeitsynchronisation",
+      "description": "Letzter tele-Datensatz per MQTT je Pico im Zeitraum. „Seit Sync“: Zeit seit der letzten erfolgreichen NTP-Synchronisation, hochgerechnet bis jetzt; „nie“ = in diesem Boot nie synchronisiert. Gelb ab 30 min, rot ab 45 min (Alarm). „Latenz“: Empfang − Gerätezeit (ts auf ganze Sekunden abgerundet, im Mittel +0,5 s). Einzelheiten im Dashboard „Zeitsynchronisation“.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  coalesce(d.device_name, t.device_id) AS \"Pico\",\n  t.ts_quality AS \"Zeit\",\n  CASE WHEN t.ntp_last_up_ms IS NOT NULL\n       THEN (t.uptime_ms - t.ntp_last_up_ms) / 1000.0 + extract(epoch FROM now() - t.ts_received)\n  END AS \"Seit Sync\",\n  CASE WHEN t.ts_quality = 'synced'\n       THEN extract(epoch FROM t.ts_received - t.ts_device)\n  END AS \"Latenz\",\n  extract(epoch FROM now() - t.ts_received) AS \"Telemetrie vor\"\nFROM (\n  SELECT DISTINCT ON (device_id) *\n  FROM telemetry\n  WHERE source = 'mqtt' AND $__timeFilter(ts_device)\n  ORDER BY device_id, ts_received DESC\n) t\nLEFT JOIN devices_current d USING (device_id)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Seit Sync"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 1800
+                    },
+                    {
+                      "color": "red",
+                      "value": 2700
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "noValue",
+                "value": "nie"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zeit"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "synced": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "synchron"
+                      },
+                      "estimated": {
+                        "color": "orange",
+                        "index": 1,
+                        "text": "geschätzt"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Latenz"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Telemetrie vor"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "barchart",
+      "title": "Letztes Spektrum je Pico und Beleuchtung",
+      "description": "Rohwerte (counts) der jüngsten TCS3448-Aufnahme je Pico und Beleuchtung im Zeitraum, per MQTT. Nicht auf Gain und Integrationszeit normiert: Aufnahmen mit unterschiedlicher Belichtung sind nicht direkt vergleichbar (siehe Tabelle rechts). Einzelheiten im Dashboard „Messwerte live“.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT k.kanal, coalesce(d.device_name, m.device_id) || ' · ' || m.ill AS serie, k.wert\nFROM (\n  SELECT DISTINCT ON (m.device_id, m.ill) m.*\n  FROM tcs_captures m\n  WHERE $__timeFilter(m.ts_device) AND m.source = 'mqtt'\n  ORDER BY m.device_id, m.ill, m.ts_device DESC, m.seq DESC, m.capture_idx DESC\n) m\nLEFT JOIN devices_current d USING (device_id)\nCROSS JOIN LATERAL (VALUES\n    (1, 'F1', m.f1), (2, 'F2', m.f2), (3, 'F3', m.f3), (4, 'F4', m.f4),\n    (5, 'F5', m.f5), (6, 'F6', m.f6), (7, 'F7', m.f7), (8, 'F8', m.f8),\n    (9, 'FZ', m.fz), (10, 'FY', m.fy), (11, 'FXL', m.fxl), (12, 'NIR', m.nir), (13, 'VIS', m.vis)\n) k(pos, kanal, wert)\nORDER BY k.pos, 2"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "serie",
+            "rowField": "kanal",
+            "valueField": "wert"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 80
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "xTickLabelRotation": 0,
+        "showValue": "never",
+        "groupWidth": 0.8,
+        "barWidth": 0.95,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Letzte Aufnahme je Pico und Beleuchtung",
+      "description": "Belichtung und abgeleitete Größen der jüngsten TCS3448-Aufnahme je Pico und Beleuchtung (per MQTT, im Zeitraum). „Empfangen vor“: Alter seit Ankunft in der Rohdaten-DB. „Gesättigt“: sat = true, Spektrum nicht verwertbar.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  coalesce(d.device_name, m.device_id) AS \"Pico\",\n  m.ill AS \"Beleuchtung\",\n  m.run_id AS \"Run\",\n  extract(epoch FROM now() - m.ts_received) AS \"Empfangen vor\",\n  m.lux AS \"Lux\",\n  m.cct AS \"CCT\",\n  m.gain AS \"Gain\",\n  m.atime AS \"atime\",\n  m.astep AS \"astep\",\n  m.sat AS \"Gesättigt\"\nFROM (\n  SELECT DISTINCT ON (m.device_id, m.ill) m.*\n  FROM tcs_captures m\n  WHERE $__timeFilter(m.ts_device) AND m.source = 'mqtt'\n  ORDER BY m.device_id, m.ill, m.ts_device DESC, m.seq DESC, m.capture_idx DESC\n) m\nLEFT JOIN devices_current d USING (device_id)\nORDER BY 1, 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Empfangen vor"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Lux"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "lux"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CCT"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Gesättigt"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "true": {
+                        "color": "red",
+                        "index": 0,
+                        "text": "ja"
+                      },
+                      "false": {
+                        "color": "green",
+                        "index": 1,
+                        "text": "nein"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Laufende Messreihen",
+      "description": "Messreihen aus runs_current mit Zustand running oder overdue, unabhängig vom Zeitraum. „overdue“: geplante Dauer plus 20 min überschritten, ohne Ende-Beleg. „Rest“: geplante Dauer minus verstrichene Zeit, negativ = überzogen. Eine eben gestartete Messreihe erscheint erst, wenn Ingest und processor den Start verarbeitet haben.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  coalesce(d.device_name, r.device_id) AS \"Pico\",\n  d.status AS \"Pico-Status\",\n  r.run_id AS \"Messreihe\",\n  r.effective_state AS \"Zustand\",\n  coalesce(r.ts_start, r.created_at) AS \"Start\",\n  extract(epoch FROM now() - coalesce(r.ts_start, r.created_at)) AS \"Läuft seit\",\n  r.planned_duration_s AS \"Geplant\",\n  CASE WHEN r.planned_duration_s IS NOT NULL\n       THEN r.planned_duration_s - extract(epoch FROM now() - coalesce(r.ts_start, r.created_at))\n  END AS \"Rest\",\n  r.profile AS \"Profil\",\n  r.gain_mode AS \"Gain-Modus\",\n  s.title AS \"Session\",\n  s.variety AS \"Art\",\n  r.notes AS \"Notizen\"\nFROM runs_current r\nLEFT JOIN devices_current d USING (device_id)\nLEFT JOIN sessions s USING (session_id)\nWHERE r.effective_state IN ('running', 'overdue')\nORDER BY 5 DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pico-Status"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "online": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "offline": {
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zustand"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "running": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "overdue": {
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Läuft seit"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Geplant"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rest"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "text",
+                      "value": 0
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "noValue",
+                "value": "–"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    }
+  ]
+}
