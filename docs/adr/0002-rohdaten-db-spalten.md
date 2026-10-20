@@ -9,6 +9,8 @@ Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen
 
 **(angepasst durch ADR 0004)** Das Logging-Konzept ([ADR 0004](0004-logging.md)) ergänzt `imports.error` und die Tabelle `ingest_events` (Ereignisse des MQTT-Ingests) samt View `ingest_connections`.
 
+**(angepasst durch ADR 0012)** Der SD-Importer ([ADR 0012](0012-sd-importer.md)) legt fest, was `imports.lines_total`, `imports.archive_path`, `failed` und bei SD-Zeilen `raw_messages.device_id` und `line_no` genau enthalten.
+
 ## Überblick
 
 | Tabelle | Quelle (`k`) | Art | Status |
@@ -125,9 +127,9 @@ Hypertable auf `ts_received`, PK `(id, ts_received)`.
 | `ts_received` | `timestamptz` | Zeitspalte |
 | `source` | `text` + `CHECK` | `mqtt` / `sd` |
 | `topic` | `text`, nullable | nur MQTT |
-| `device_id` | `text`, nullable | aus Topic bzw. Inhalt, fehlt bei unlesbaren Nachrichten. **(angepasst durch ADR 0006)** MQTT: nur aus dem Topic und nur bei Topics, die ein Pico sendet; bei Befehlen an einen Pico (`thesis/<dev>/cmd`), `thesis/all/cmd` und `thesis/laptop/…` `NULL`, damit `last_seen` nur Lebenszeichen der Picos zählt |
+| `device_id` | `text`, nullable | aus Topic bzw. Inhalt, fehlt bei unlesbaren Nachrichten. **(angepasst durch ADR 0006)** MQTT: nur aus dem Topic und nur bei Topics, die ein Pico sendet; bei Befehlen an einen Pico (`thesis/<dev>/cmd`), `thesis/all/cmd` und `thesis/laptop/…` `NULL`, damit `last_seen` nur Lebenszeichen der Picos zählt. **(angepasst durch ADR 0012)** SD: immer `NULL`, der Importer parst nicht; das Gerät steht in `raw_processing` |
 | `import_id` | `bigint`, nullable, FK `imports` | nur SD |
-| `line_no` | `integer`, nullable | Zeilennummer in der SD-Datei |
+| `line_no` | `integer`, nullable | Zeilennummer in der SD-Datei. **(angepasst durch ADR 0012)** ab 1; übersprungene Leerzeilen hinterlassen Lücken |
 | `mqtt_dup` | `boolean`, nullable | DUP-Flag des Brokers |
 | `mqtt_retained` | `boolean`, nullable | RETAIN-Flag beim Empfang: `true` = gespeicherte Nachricht, die der Broker beim (Re-)Connect erneut zustellt |
 | `payload` | `text` | Original |
@@ -516,10 +518,10 @@ Eine Zeile pro importierter SD-Datei. Jede SD-Zeile in `raw_messages` verweist p
 | `import_id` | `bigint generated always as identity` PK | |
 | `file_hash` | `text NOT NULL UNIQUE`, `CHECK (file_hash ~ '^[0-9a-f]{64}$')` | SHA-256 des Inhalts als Hex, vergleichbar mit `sha256sum`; dieselbe Datei wird nicht zweimal importiert |
 | `file_name` | `text NOT NULL` | Name beim Import |
-| `archive_path` | `text NOT NULL` | Ablageort in `data/archive/` |
+| `archive_path` | `text NOT NULL` | Ablageort in `data/archive/`. **(angepasst durch ADR 0012)** relativ zu `data/archive/`: `<Importdatum>/<Hash-Präfix>_<Originalname>` |
 | `imported_at` | `timestamptz NOT NULL DEFAULT now()` | |
 | `status` | `text NOT NULL`, `CHECK (status in ('landed','complete','incomplete','failed'))` | siehe unten |
-| `lines_total` | `integer NOT NULL DEFAULT 0`, `CHECK (>= 0)` | alle Zeilen der Datei |
+| `lines_total` | `integer NOT NULL DEFAULT 0`, `CHECK (>= 0)` | alle Zeilen der Datei. **(angepasst durch ADR 0012)** `line_no` der letzten angelandeten Zeile; leere Zeilen werden übersprungen, bei `failed` 0 |
 | `error` | `text NULL`, `CHECK ((status = 'failed') = (error IS NOT NULL))` | **(ADR 0004)** lesbarer Grund bei `failed`; sonst `NULL` |
 
 **Status:**
@@ -527,7 +529,7 @@ Eine Zeile pro importierter SD-Datei. Jede SD-Zeile in `raw_messages` verweist p
 | Status | gesetzt von | Bedeutung |
 |---|---|---|
 | `landed` | SD-Importer | alle Zeilen in `raw_messages`, Verarbeitung ausstehend |
-| `failed` | SD-Importer | Datei ließ sich gar nicht verarbeiten, keine Zeilen angelandet; Grund in `error` |
+| `failed` | SD-Importer | Datei ließ sich gar nicht verarbeiten, keine Zeilen angelandet; Grund in `error`. **(angepasst durch ADR 0012)** nur bei „Datei leer“ (nach dem Überspringen leerer Zeilen bleibt nichts); eine unlesbare Datei hat keinen Hash und bekommt keine Zeile |
 | `complete` | `processor` | alle Zeilen verarbeitet, Ende-Datensatz der Messreihe vorhanden, letzte Zeile nicht abgeschnitten |
 | `incomplete` | `processor` | alle Zeilen verarbeitet, aber kein Ende-Datensatz oder letzte Zeile abgeschnitten (Stromausfall) |
 

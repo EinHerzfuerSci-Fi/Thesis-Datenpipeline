@@ -205,14 +205,14 @@ Der SD-Importer schreibt die `imports`-Zeile (Status `landed`) und alle Zeilen d
 | **Eine Transaktion** ✅ | Ein Import ist für `processor` ganz oder gar nicht sichtbar; `landed` heißt automatisch „vollständig angelandet“. Ein Absturz beim Anlanden hinterlässt nichts, auch keinen Hash, ein erneuter Versuch klappt. Eine 24-h-Datei bei 1 Hz (~86.000 Zeilen, ~170 MB) ist für eine Transaktion unkritisch, die Zeilen werden gestreamt. `processor` beginnt erst nach der ganzen Datei. |
 | Blöcke + Fertig-Marker (`landing` → `landed`) | Beliebig große Dateien, Verarbeitung beginnt früher. Nach einem Absturz liegen Teilimporte unveränderlich in `raw_messages`; der Importer muss fortsetzen können (gleicher Hash, `line_no` überspringen), sonst hängt der Import für immer. |
 
-Damit ist das Problem „`file_hash` ist `UNIQUE`, ein Import mit `failed` lässt sich nie wiederholen“ für Abstürze gelöst. `failed` schreibt der Importer nur noch bei deterministischen Fehlern (Datei gar nicht lesbar); dann entstehen keine `raw_messages`-Zeilen.
+Damit ist das Problem „`file_hash` ist `UNIQUE`, ein Import mit `failed` lässt sich nie wiederholen“ für Abstürze gelöst. `failed` schreibt der Importer nur noch bei deterministischen Fehlern (Datei gar nicht lesbar); dann entstehen keine `raw_messages`-Zeilen. **(angepasst durch ADR 0012)** Eine unlesbare Datei hat keinen Hash und kein Archiv, kann also keine `imports`-Zeile bekommen; sie bleibt liegen und wird erneut versucht. `failed` entsteht nur noch bei „Datei leer“ ([ADR 0012, D3](0012-sd-importer.md#d3-leere-datei)).
 
 ### D2. `imports` in zwei Stufen
 
 | Status | gesetzt von | Bedeutung |
 |---|---|---|
 | `landed` | SD-Importer | vollständig angelandet, Verarbeitung ausstehend |
-| `failed` | SD-Importer | Datei ließ sich nicht verarbeiten, keine Zeilen angelandet |
+| `failed` | SD-Importer | Datei ließ sich nicht verarbeiten, keine Zeilen angelandet. **(angepasst durch ADR 0012)** nur „Datei leer“ |
 | `complete` | `processor` | alle Zeilen verarbeitet, Ende-Datensatz der Messreihe vorhanden, letzte Zeile nicht abgeschnitten. **(angepasst durch ADR 0009)** Das Ende muss **in dieser Datei** stehen, für jede Messreihe der Datei |
 | `incomplete` | `processor` | alle Zeilen verarbeitet, aber kein Ende-Datensatz oder letzte Zeile abgeschnitten (`line_no = lines_total` mit `error_stage = json`) |
 
@@ -348,5 +348,5 @@ Vorrang in dieser Reihenfolge. Kommt das Ende später doch noch an, zeigt die Vi
 - ~~**Weitere Konsistenzregeln** in `raw_processing`~~: CHECKs für Fehlerangaben und `duplicate_of` ([ADR 0009](0009-processor.md), C2); `duplicate_of_self` ist damit aus `processing_anomalies` entfallen.
 - **Auswertung:** Wie sie den „aktuellen Datenstand“ einer Messreihe feststellt, damit ein Neuaufbau oder ein spätes Ende eine erneute Auswertung auslöst (Entwurf der Ergebnis-DB).
 - **MQTT-Ingest:** Nebenläufigkeit, Bestätigung nach Commit, Broker-Konfiguration: festgelegt in [ADR 0006](0006-mqtt-ingest.md), Umsetzung nach [`plan-mqtt-ingest.md`](../plan-mqtt-ingest.md).
-- **SD-Importer:** Erkennung neuer Dateien (watchdog-Events oder Polling, wann ist eine Datei fertig kopiert), Reihenfolge von Archiv, DB-Transaktion und Löschen aus der Inbox.
+- ~~**SD-Importer:** Erkennung neuer Dateien (watchdog-Events oder Polling, wann ist eine Datei fertig kopiert), Reihenfolge von Archiv, DB-Transaktion und Löschen aus der Inbox~~: festgelegt in [ADR 0012](0012-sd-importer.md) (B, C) **(angepasst durch ADR 0012)**.
 - **Namen** von Tabellen, Views, Spalten, Dienst und Paket (`raw_processing`, `device_notes`, `run_notes`, `processing_backlog`, `processing_anomalies`, `imports_summary`, `runs_current.effective_state`, Dienst `processor`, Paket `src/pipeline/processing/`) sind Vorschläge.

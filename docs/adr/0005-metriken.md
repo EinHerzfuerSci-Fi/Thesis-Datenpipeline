@@ -14,7 +14,7 @@ Legt fest, welche Prometheus-Metriken die Pipeline-Dienste liefern, wie sie hei�
 | Dauern | `Histogram` mit eigenen Grenzen je Metrik |
 | Verzug | Gauges aus `processor` **und** Alarm per SQL auf `processing_backlog`; beide alarmieren, Schwellen getrennt nach `source` |
 | Aufbewahrung | 90 Tage |
-| Kurzlebige Läufe | keine Metriken (`migrate`, SD-Importer per CLI) |
+| Kurzlebige Läufe | keine Metriken (`migrate`, SD-Importer per CLI; **angepasst durch ADR 0012:** `tools/dev.py sd-import`) |
 | Grafana | Dashboard „Pipeline-Gesundheit“ und Alarmregeln per Provisioning |
 
 ---
@@ -129,11 +129,13 @@ Prometheus setzt selbst `job` und `instance` (z. B. `processor:8000`). Die Stand
 
 | Metrik | Typ | Labels | Zweck |
 |---|---|---|---|
-| `pipeline_sd_imports_total` | Counter | `status` (`landed`, `failed`) | angelandete bzw. abgewiesene Dateien |
+| `pipeline_sd_imports_total` | Counter | `status` (`landed`, `failed`; **angepasst durch ADR 0012:** `known`) | angelandete bzw. abgewiesene Dateien; `known` = Hash schon in `imports` |
 | `pipeline_sd_lines_total` | Counter | – | angelandete Zeilen |
 | `pipeline_sd_decode_notes_total` | Counter | – | Zeilen mit `decode_note` |
+| `pipeline_sd_lines_skipped_total` (**ADR 0012**) | Counter | – | übersprungene leere Zeilen |
+| `pipeline_sd_fallback_lines_total` (**ADR 0012**) | Counter | – | Ersatzzeilen (Base64), weil die DB eine Zeile abgelehnt hat |
 | `pipeline_sd_import_duration_seconds` | Histogram | – | pro Datei |
-| `pipeline_sd_inbox_files` | Gauge | – | wartende Dateien in der Inbox |
+| `pipeline_sd_inbox_files` | Gauge | – | wartende Dateien in der Inbox (**angepasst durch ADR 0012:** nur `*.jsonl`, ohne `known/`) |
 
 ### B4. `processor`
 

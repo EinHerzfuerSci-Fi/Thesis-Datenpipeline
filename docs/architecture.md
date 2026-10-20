@@ -199,11 +199,11 @@ Der Ingest folgt ELT ([ADR 0003](adr/0003-ingest-elt.md)): Die Ingest-Dienste si
 
 **SD-Importer** (`src/pipeline/sd_import/`)
 
-- Aufruf per CLI oder über einen überwachten Ordner (`data/sd_inbox/`).
-- Berechnet einen Hash der Datei. Dieselbe Datei wird nicht zweimal importiert.
-- Legt die Originaldatei im Archiv ab (`data/archive/`).
-- Schreibt die `imports`-Zeile (Status `landed`) und alle Zeilen der Datei in `raw_messages` (`source = sd`, `import_id`, `line_no`) in **einer** Transaktion. Ein Absturz hinterlässt nichts, ein neuer Versuch klappt. Nur eine Datei, die sich gar nicht lesen lässt, bekommt `failed`, mit dem Grund in `imports.error` (**angepasst durch ADR 0004**).
-- Ungültige Bytes (z. B. Nullbytes am Ende nach einem Stromausfall) werden ersetzt bzw. entfernt und in `decode_note` vermerkt.
+- Aufruf per CLI oder über einen überwachten Ordner (`data/sd_inbox/`). **(angepasst durch ADR 0012)** Dienst `sd-importer` für die Inbox (watchdog-Ereignisse und Polling, `*.part` und noch wachsende Dateien werden abgewartet) und eine CLI, die direkt importiert: `tools/dev.py sd-import <pfad>` startet sie im Container, den Pfad nur lesend eingebunden. Später ein Import aus Grafana über einen HTTP-Endpunkt im `sd-importer` ([ADR 0012, A](adr/0012-sd-importer.md#a-betrieb)).
+- Berechnet einen Hash der Datei. Dieselbe Datei wird nicht zweimal importiert. **(angepasst durch ADR 0012)** Eine schon bekannte Datei wandert aus der Inbox nach `data/sd_inbox/known/`.
+- Legt die Originaldatei im Archiv ab (`data/archive/`). **(angepasst durch ADR 0012)** Reihenfolge: Archiv (atomar, `<Importdatum>/<Hash-Präfix>_<Originalname>`, schreibgeschützt) → DB-Transaktion → aus der Inbox löschen. Die Karte selbst wird nie verändert.
+- Schreibt die `imports`-Zeile (Status `landed`) und alle Zeilen der Datei in `raw_messages` (`source = sd`, `import_id`, `line_no`) in **einer** Transaktion. Ein Absturz hinterlässt nichts, ein neuer Versuch klappt. Nur eine Datei, die sich gar nicht lesen lässt, bekommt `failed`, mit dem Grund in `imports.error` (**angepasst durch ADR 0004**). **(angepasst durch ADR 0012)** `failed` nur noch bei „Datei leer“; eine unlesbare Datei hat keinen Hash, bleibt liegen und wird erneut versucht.
+- Ungültige Bytes (z. B. Nullbytes am Ende nach einem Stromausfall) werden ersetzt bzw. entfernt und in `decode_note` vermerkt. **(angepasst durch ADR 0012)** Leere Zeilen (auch nach dem Entfernen der NUL-Bytes) werden übersprungen; angenommen werden nur `*.jsonl` ohne versteckte Dateien (`._*`).
 
 **Verarbeitung** (`processor`, `src/pipeline/processing/`)
 
@@ -426,6 +426,7 @@ Der gesamte Stack läuft mit Docker Compose:
 | `down` | alle Container stoppen und entfernen, Volumes bleiben |
 | `reset-raw-db` | `db-raw` samt Volume löschen, neu starten, migrieren; mit Rückfrage (`--yes` ohne) |
 | `rebuild-raw` | Neuaufbau (**ADR 0009**): `processor` stoppen, alle seine Tabellen als `migrator` leeren (`raw_messages` bleibt), `processor` starten; mit Rückfrage (`--yes` ohne) |
+| `sd-import` | **(ADR 0012, noch nicht umgesetzt)** SD-Dateien oder Ordner importieren: bindet die Pfade nur lesend ein und startet den Importer im Container; eine Zeile je Datei (`landed`, `known`, `failed`), Exit 1 bei Fehlern |
 | `check` | `ruff check`, `ruff format --check`, `ty check`, `pytest` |
 | `backup`, `restore` | Platzhalter, noch nicht umgesetzt; die Datensicherung läuft über borgmatic ([ADR 0008](adr/0008-backup.md)), ob die Befehle dafür gebraucht werden, ist offen |
 
