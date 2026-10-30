@@ -22,6 +22,8 @@ from pipeline.common.mqtt_auth import (
 from pipeline.common.version import git_commit
 
 ROOT = Path(__file__).resolve().parent.parent
+# `name:` in compose.yaml; Präfix der Volumes.
+PROJECT = "thesis-datenpipeline"
 # Spec-Repo (öffentlich), Quelle von datenspec im Image und in .venv.
 DATENSPEC = Path("external") / "Thesis-Datenspec"
 # Gehashte Passwörter des Brokers; Compose bindet data/mqtt/ in den Broker ein.
@@ -208,7 +210,10 @@ def reset_raw_db(
             "Löscht db-raw mit allen Daten (raw_messages, Datentabellen, …). Fortfahren?",
             abort=True,
         )
-    compose("down", "-v", "db-raw")
+    # Nicht `down -v db-raw`: down ohne Profil kann das Netz entfernen, und die
+    # gestoppten Pipeline-Container starten danach nicht mehr („network not found“).
+    compose("rm", "--stop", "--force", "db-raw")
+    run("docker", "volume", "rm", f"{PROJECT}_db-raw-data")
     compose("up", "-d", "--wait", "db-raw")
     migrate()
 
