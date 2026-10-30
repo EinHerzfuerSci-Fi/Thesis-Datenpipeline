@@ -58,9 +58,6 @@ RUN_START_COLUMNS = (
     "seq_start",
     "profile",
     "sample_interval_ms",
-    "capture_sequence",
-    "capture_settle_ms",
-    "capture_on_ms",
     "gain_mode",
     "gain_stages",
 )

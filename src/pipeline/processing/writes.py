@@ -1,7 +1,7 @@
 """Schreiben eines Batches in einer Transaktion (docs/plan-processor.md 5.4).
 
 Reihenfolge wegen der Fremdschlüssel: ``devices`` → ``sessions`` → ``boots`` → ``runs`` →
-``run_events`` → Datentabellen → ``raw_processing``. Metadaten mit ihrem Endzustand im
+``run_events`` → ``run_captures`` und Datentabellen → ``raw_processing``. Metadaten mit ihrem Endzustand im
 Batch: neue Zeilen per ``INSERT … ON CONFLICT DO NOTHING`` (I8), geänderte per ``UPDATE``
 der Spalten, die ``processor`` ändern darf. Datentabellen und Stand-Zeilen per ``COPY``
 direkt in die Zieltabelle, ohne ``ON CONFLICT`` (O1): Eine Kollision ist ein Fehler, den
@@ -44,6 +44,7 @@ STAND_COLUMNS = (
 
 # Tabellen in der Reihenfolge, in der sie geschrieben werden (Fremdschlüssel).
 DATA_TABLES = (
+    "run_captures",
     "measurements",
     "tcs_captures",
     "telemetry",

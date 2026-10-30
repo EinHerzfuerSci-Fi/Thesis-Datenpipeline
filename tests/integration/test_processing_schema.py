@@ -147,6 +147,48 @@ def test_checks_lassen_gueltige_zeilen_zu(raw_db):
 # Rechte: alles, was der processor schreibt (plan-processor.md 5.4), als processor
 
 
+@pytest.mark.parametrize(
+    ("step", "error"),
+    [
+        (("dark", 50, 5, 0, 0), "run_captures_timing"),
+        (("nir", 20, 5, 0, 0), "run_captures_timing"),
+        (("blue", 20, 0, 10, 0), "run_captures_timing"),
+        (("blue", 20, 100, 10, 50), "run_captures_timing"),
+        (("dark", 20, 0, 0, 0), "run_captures_one_dark"),
+    ],
+    ids=[
+        "dark_mit_led",
+        "lit_ohne_on",
+        "gated_ohne_puls",
+        "gated_mit_on",
+        "zweimal_dark",
+    ],
+)
+def test_run_captures_regeln(raw_db, step, error):
+    """Timing-Regeln von CaptureStep (Spec 0.6.0) und genau ein dark je Messreihe."""
+    insert = (
+        "INSERT INTO run_captures (device_id, run_id, capture_idx, ill, gap_ms,"
+        " settle_ms, delay_ms, on_ms) VALUES (%s, 0, %s, %s, %s, %s, %s, %s)"
+    )
+    with raw_db.connect("processor") as conn:
+        conn.execute("INSERT INTO devices VALUES (%s, %s)", (DEV, TS))
+        conn.execute(
+            "INSERT INTO boots (device_id, boot_id, is_placeholder, created_at,"
+            " ts_anchor) VALUES (%s, 0, true, %s, %s)",
+            (DEV, TS, TS),
+        )
+        conn.execute(
+            "INSERT INTO runs (device_id, run_id, boot_id, is_placeholder, created_at)"
+            " VALUES (%s, 0, 0, true, %s)",
+            (DEV, TS),
+        )
+        conn.execute(insert, (DEV, 0, "dark", 50, 0, 0, 0))
+        conn.commit()
+        with pytest.raises(psycopg.errors.IntegrityError) as caught:
+            conn.execute(insert, (DEV, 1, *step))
+    assert caught.value.diag.constraint_name == error
+
+
 def test_processor_schreibt_alle_tabellen(raw_db):
     session, cmd = uuid.uuid4(), uuid.uuid4()
     with raw_db.connect("ingestor") as conn:
@@ -211,9 +253,7 @@ def test_processor_schreibt_alle_tabellen(raw_db):
             "UPDATE runs SET is_placeholder = false, session_id = %s,"
             " planned_duration_s = 60, start_cmd_id = %s, ts_start = %s,"
             " ts_quality_start = 'synced', uptime_start_ms = 0, seq_start = 0,"
-            " profile = 'standard', sample_interval_ms = 1000,"
-            " capture_sequence = ARRAY['dark','nir'], capture_settle_ms = 5,"
-            " capture_on_ms = 50, gain_mode = 'fixed'"
+            " profile = 'standard', sample_interval_ms = 1000, gain_mode = 'fixed'"
             " WHERE device_id = %s AND run_id = 0",
             (session, cmd, TS, DEV),
         )
@@ -230,7 +270,22 @@ def test_processor_schreibt_alle_tabellen(raw_db):
             (*head_cols, "dht22_t_c"),
             [(*head, 21.5)],
         )
-        tcs = (0, "dark", 0, 0, 0, 0, 9, 29, 599, *([10] * 13), None, None, False)
+        copy_rows(
+            conn,
+            "run_captures",
+            (
+                "device_id",
+                "run_id",
+                "capture_idx",
+                "ill",
+                "gap_ms",
+                "settle_ms",
+                "delay_ms",
+                "on_ms",
+            ),
+            [(DEV, 0, 0, "dark", 50, 0, 0, 0), (DEV, 0, 1, "blue", 20, 100, 10, 0)],
+        )
+        tcs = (0, "dark", False, 0, 0, 0, 0, 9, 29, 599, *([10] * 13), None, None, False)
         copy_rows(
             conn,
             "tcs_captures",
@@ -238,6 +293,7 @@ def test_processor_schreibt_alle_tabellen(raw_db):
                 *head_cols,
                 "capture_idx",
                 "ill",
+                "gated",
                 "led_nir",
                 "led_blue",
                 "led_vis",

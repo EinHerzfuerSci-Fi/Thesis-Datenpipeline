@@ -21,7 +21,8 @@ GRANT INSERT ON
     devices,
     boots,
     sessions,
-    runs
+    runs,
+    run_captures
 TO processor;
 
 GRANT UPDATE (
@@ -75,9 +76,6 @@ GRANT UPDATE (
     seq_start,
     profile,
     sample_interval_ms,
-    capture_sequence,
-    capture_settle_ms,
-    capture_on_ms,
     gain_mode,
     gain_stages,
     stop_cmd_id,

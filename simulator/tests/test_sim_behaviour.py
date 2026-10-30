@@ -132,6 +132,30 @@ def test_gain_regulation(offline: Offline) -> None:
     assert not any(c["sat"] for c in captures)
 
 
+def test_gated_capture(offline: Offline) -> None:
+    manifest = offline("gated_capture")
+    (start,) = [r for r in _by_kind(manifest, "run") if r["ev"] == "start"]
+    steps = start["cfg"]["capture"]["captures"]
+    assert [(s["ill"], s["delay_ms"] > 0) for s in steps] == [
+        ("dark", False),
+        ("blue", False),
+        ("blue", True),
+        ("vis", True),
+    ]
+    for d in _by_kind(manifest, "data"):
+        captures = d["m"]["tcs3448"]
+        assert [c["gated"] for c in captures] == [s["delay_ms"] > 0 for s in steps]
+        # dt wächst mit gap/settle/delay der Schritte und der Integration davor.
+        dts = [c["dt"] for c in captures]
+        assert dts == sorted(dts)
+        assert dts[0] == steps[0]["gap_ms"]
+        lit, glow = captures[1], captures[2]
+        assert glow["led"] == lit["led"]  # Duty des Pulses, auch wenn gated
+        # Nachleuchten: nur ein Bruchteil des direkten Lichts, vor allem in F7.
+        assert glow["raw"]["f3"] < lit["raw"]["f3"] / 10
+        assert glow["raw"]["f7"] > glow["raw"]["f3"]
+
+
 def test_ts_null_until_first_sync(offline: Offline) -> None:
     manifest = offline("unsynced_start")
     (device,) = manifest.devices.values()

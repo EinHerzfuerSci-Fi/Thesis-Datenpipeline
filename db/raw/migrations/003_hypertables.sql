@@ -166,6 +166,7 @@ CREATE TABLE tcs_captures (
 
     capture_idx smallint NOT NULL CHECK (capture_idx >= 0),
     ill text NOT NULL CHECK (ill IN ('dark', 'nir', 'blue', 'vis')),
+    gated boolean NOT NULL,
     led_nir double precision NOT NULL CHECK (led_nir BETWEEN 0 AND 1),
     led_blue double precision NOT NULL CHECK (led_blue BETWEEN 0 AND 1),
     led_vis double precision NOT NULL CHECK (led_vis BETWEEN 0 AND 1),
@@ -202,7 +203,9 @@ CREATE TABLE tcs_captures (
 
     CONSTRAINT tcs_captures_ts_quality_matches_reported CHECK (
         (ts_quality = 'synced') = (ts_device_reported IS NOT NULL)
-    )
+    ),
+
+    CONSTRAINT tcs_captures_dark_not_gated CHECK (ill <> 'dark' OR NOT gated)
 ) WITH (
     tsdb.hypertable,
     tsdb.partition_column = 'ts_device',

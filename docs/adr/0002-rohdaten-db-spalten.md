@@ -3,7 +3,7 @@
 Stand: 2026-10-02
 Status: angenommen
 
-Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen der Rohdaten-DB fest. Grundlage ist das Nachrichtenschema `v2` (`datenspec` v0.5.5, JSON-Schemas im Submodul [`external/Thesis-Datenspec/schemas/`](../../external/Thesis-Datenspec/schemas/)). Die Änderungen gegenüber `v1`, die für diese Entscheidungen nötig waren, stehen im Abschnitt [Schemaänderungen v1 → v2](#schemaänderungen-v1--v2).
+Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen der Rohdaten-DB fest. Grundlage ist das Nachrichtenschema `v3` (`datenspec` v0.6.0, JSON-Schemas im Submodul [`external/Thesis-Datenspec/schemas/`](../../external/Thesis-Datenspec/schemas/)). Die Änderungen gegenüber `v1`, die für diese Entscheidungen nötig waren, stehen im Abschnitt [Schemaänderungen v1 → v2](#schemaänderungen-v1--v2).
 
 **(angepasst durch ADR 0003)** Der Ingest ist ELT ([ADR 0003](0003-ingest-elt.md)): Die Ingest-Dienste (MQTT-Ingest, SD-Importer) schreiben nur `raw_messages` und `imports`; alle übrigen Tabellen schreibt `processor`. Wo dieses Dokument vom „Ingestor“ spricht, ist für alles außer dem Anlanden `processor` gemeint.
 
@@ -167,9 +167,10 @@ Eine Zeile pro Messung des TCS3448 (`data.m.tcs3448[]`).
 | Spalte | Typ | Schema |
 |---|---|---|
 | Kopfspalten | | |
-| `capture_idx` | `smallint` | Position in der Liste |
-| `ill` | `text`, `CHECK (ill in ('dark','nir','blue','vis'))` | `ill` |
-| `led_nir`, `led_blue`, `led_vis` | `double precision`, `CHECK between 0 and 1` | `led.*`, PWM-Sollwert |
+| `capture_idx` | `smallint` | Position in der Liste, gleich `run_captures.capture_idx` des Schritts |
+| `ill` | `text`, `CHECK (ill in ('dark','nir','blue','vis'))` | `ill`, LED der Aufnahme |
+| `gated` | `boolean`, `CHECK tcs_captures_dark_not_gated` | `gated` (seit v0.6.0): LEDs während der Integration aus; nie bei `dark` |
+| `led_nir`, `led_blue`, `led_vis` | `double precision`, `CHECK between 0 and 1` | `led.*`, PWM-Sollwert des Pulses dieser Aufnahme |
 | `dt_ms` | `integer` | `dt`, Start relativ zu `up` des Datensatzes |
 | `gain` | `smallint`, `CHECK between 0 and 12` | `gain` |
 | `atime` | `smallint`, `CHECK between 0 and 255` | `atime` |
@@ -376,8 +377,6 @@ Aus `k = run` mit `ev = start` bzw. `ev = end`. Die Zeile entsteht beim Start (o
 | `seq_start`, `seq_end` | `integer`, nullable | `seq` der `run`-Datensätze (zählt pro Boot), für die Lückenprüfung dieses Typs |
 | `profile` | `text`, nullable | Start: `profile`, das tatsächlich genutzte Profil (seit v0.4.0) |
 | `sample_interval_ms` | `integer`, nullable, `CHECK (> 0)` | Start: `cfg.sample_interval_ms` (bis v0.3.0 `boots`, aus `info.sys`) |
-| `capture_sequence` | `text[]`, nullable, `CHECK` Werte aus `dark`, `nir`, `blue`, `vis` | Start: `cfg.capture.sequence` (bis v0.3.0 `boots`, aus `info.capture`) |
-| `capture_settle_ms`, `capture_on_ms` | `integer`, nullable, `CHECK (>= 0)` | Start: `cfg.capture.*` |
 | `gain_mode` | `text`, nullable, `CHECK (gain_mode in ('fixed','ams','dark'))` | Start: `cfg.capture.gain_control.mode` (seit v0.5.0); Pflicht in `runs_start_complete` |
 | `gain_stages` | `smallint[]`, nullable, `CHECK` Werte 0…12 | Start: `cfg.capture.gain_control.stages`; `NULL` genau bei `gain_mode = 'fixed'` (`runs_gain_stages_mode`) |
 | `state` | `text`, `CHECK (state in ('running','finished'))` | **angepasst durch ADR 0003:** ohne `aborted`, das die View `runs_current` berechnet |
@@ -400,7 +399,29 @@ Fängt Fehler in `processor` ab (**angepasst durch ADR 0003**); eine Zustandsän
 
 **Ende nach `aborted`** (**angepasst durch ADR 0003**): `aborted` wird nicht mehr gespeichert, ein spätes Ende ist einfach `running` → `finished`. Ob eine laufende Messreihe in Wahrheit schon zu Ende ist, berechnet die View `runs_current` (`effective_state`: `aborted` bei neuerem Boot oder neuerer Messreihe desselben Picos, `overdue` bei `created_at` + `planned_duration_s` + 20 min < `now()`), siehe [ADR 0003, G](0003-ingest-elt.md#g-ende-einer-messreihe-aborted-und-overdue-berechnet). Die frühere Entscheidung „auf `finished` korrigieren, Zwischenstand in `run_events`“ entfällt damit.
 
-**Spaltenweises `UPDATE`:** `processor` (**angepasst durch ADR 0003**, vorher `ingestor`) bekommt `UPDATE` nur auf die Spalten, die er setzt (`GRANT UPDATE (is_placeholder, session_id, planned_duration_s, start_cmd_id, stop_cmd_id, ts_start, ts_quality_start, uptime_start_ms, seq_start, profile, sample_interval_ms, capture_sequence, capture_settle_ms, capture_on_ms, gain_mode, gain_stages, ts_end, ts_quality_end, uptime_end_ms, seq_end, state, end_reason, n_data, sd_imported_at) ON runs TO processor`). **(angepasst durch ADR 0003)** `runs.notes` entfällt; Notizen zu Messreihen stehen in der von Hand gepflegten Tabelle `run_notes (device_id, run_id, notes)`, PK `(device_id, run_id)`, ohne FK ([ADR 0003, F1](0003-ingest-elt.md#f1-handgepflegte-daten-in-eigenen-tabellen)). Handgepflegte Spalten in Tabellen von `processor` gibt es nicht mehr.
+**Spaltenweises `UPDATE`:** `processor` (**angepasst durch ADR 0003**, vorher `ingestor`) bekommt `UPDATE` nur auf die Spalten, die er setzt (`GRANT UPDATE (is_placeholder, session_id, planned_duration_s, start_cmd_id, stop_cmd_id, ts_start, ts_quality_start, uptime_start_ms, seq_start, profile, sample_interval_ms, gain_mode, gain_stages, ts_end, ts_quality_end, uptime_end_ms, seq_end, state, end_reason, n_data, sd_imported_at) ON runs TO processor`). **(angepasst durch ADR 0003)** `runs.notes` entfällt; Notizen zu Messreihen stehen in der von Hand gepflegten Tabelle `run_notes (device_id, run_id, notes)`, PK `(device_id, run_id)`, ohne FK ([ADR 0003, F1](0003-ingest-elt.md#f1-handgepflegte-daten-in-eigenen-tabellen)). Handgepflegte Spalten in Tabellen von `processor` gibt es nicht mehr.
+
+### `run_captures`
+
+**(seit v0.6.0)** Die Schritte des TCS3448-Zyklus einer Messreihe (`cfg.capture.captures` im `run`-Start), eine Zeile pro Schritt. Ersetzt `runs.capture_sequence`, `capture_settle_ms` und `capture_on_ms`. Schreibt `processor` zusammen mit den Start-Feldern von `runs`, nur per `INSERT`.
+
+| Spalte | Typ | Schema |
+|---|---|---|
+| `device_id`, `run_id` | wie `runs`, FK auf `runs` | Header |
+| `capture_idx` | `smallint`, `CHECK (>= 0)` | Position in `captures`; dieselbe Position hat die Aufnahme in `data.m.tcs3448` (`tcs_captures.capture_idx`) |
+| `ill` | `text`, `CHECK` wie `tcs_captures.ill` | `ill` |
+| `gap_ms`, `settle_ms`, `delay_ms`, `on_ms` | `integer`, `CHECK (>= 0)` | Phasen in Zeitfolge: alle LEDs aus, LED an, LED aus, LED an ab Start der Integration |
+| `gated` | `boolean`, generiert `delay_ms > 0` | wie `CaptureStep.gated`; erleichtert den Join mit `tcs_captures.gated` |
+
+PK `(device_id, run_id, capture_idx)`. `CHECK run_captures_timing` bildet die Regeln von `CaptureStep` ab (`dark`: `settle_ms`, `delay_ms`, `on_ms` = 0; gated: `settle_ms > 0`, `on_ms = 0`; sonst `on_ms > 0`); der Unique-Index `run_captures_one_dark` lässt höchstens ein `dark` je Messreihe zu. „Genau ein `dark`“ und „mindestens ein Schritt“ prüft nur die Spec beim Parsen; ein `CHECK` in `runs` kann keine Zeilen einer anderen Tabelle sehen.
+
+| Variante | Tradeoff |
+|---|---|
+| **eigene Tabelle** ✅ | Regeln als einfache Zeilen-`CHECK`s, Join mit `tcs_captures` über `capture_idx`. Eine Tabelle mehr für `processor`, Neuaufbau und Rechte. |
+| parallele Arrays in `runs` | kein Join, aber Längengleichheit und die Regeln je Schritt nur umständlich prüfbar |
+| `jsonb` in `runs` | am wenigsten Code, aber ohne Prüfung in der DB; Auswertungen brauchen `jsonb_array_elements` |
+
+Entscheidung des Nutzers, 2026-10-30.
 
 ### `run_events`
 
@@ -647,6 +668,18 @@ Alarme außerhalb von Messreihen und Gain-Regelung je Messreihe, im Schema-Repo 
 | 3 | `info`: `tcs3448.agc` heißt jetzt „die aktive Messreihe regelt den Gain“ (`mode` ≠ `fixed`), außerhalb einer Messreihe `false` | `boots.tcs_agc` unverändert; da `info` beim Boot kommt, ist es dort meist `false`. Maßgeblich für eine Messreihe ist `runs.gain_mode` |
 
 Streng aufsteigend und „mindestens zwei Stufen“ prüft nur die Spec beim Parsen, nicht die DB (wie „genau ein `dark`“ in `capture_sequence`).
+
+## Schemaänderungen in `datenspec` v0.6.0 (Schema `v3`)
+
+Timing je Aufnahme, Dunkelpausen und gated Aufnahmen (Integration im Dunkeln nach dem Puls, für Nachleuchten wie verzögerte Chlorophyll-Fluoreszenz). Firmware 1.0.0 hat schon `v2` geschrieben, daher steigt `v` auf 3. `data` und `run`-Start verlangen `v` = 3; alle anderen Typen (auch `run`-Ende) nehmen `v` 2 und 3. `v2`-`data` und -`run`-Starts lehnt die Pipeline ab (`error`/`schema`); lesbar wären sie nur mit `datenspec` 0.5.5.
+
+Die Roh-DB wurde dafür ein letztes Mal geleert und die Migrationen `002`, `003` und `006` direkt angepasst (2026-10-30). Ab jetzt gibt es echte Daten: Schemaänderungen nur noch als neue Vorwärts-Migration.
+
+| # | Änderung | DB |
+|---|---|---|
+| 1 | `run` Start und Profildatei: `cfg.capture.sequence`, `settle_ms`, `on_ms` entfallen; neu `cfg.capture.captures`, je Schritt `ill`, `gap_ms`, `settle_ms`, `delay_ms`, `on_ms` | `runs.capture_sequence`, `capture_settle_ms`, `capture_on_ms` entfallen (auch in `runs_start_complete` und den Rechten); neue Tabelle [`run_captures`](#run_captures) |
+| 2 | `data`: Pflichtfeld `m.tcs3448[].gated`; die Aufnahmen folgen der Reihenfolge von `cfg.capture.captures` | `tcs_captures.gated`, `CHECK tcs_captures_dark_not_gated` |
+| 3 | `v` = 3 in jedem Datensatz der Firmware; Befehle der Pipeline (`cmd`) gehen mit `v` = 3 raus (`datenspec.SCHEMA_VERSION`) | `raw_processing.schema_version` zeigt 3 |
 
 ## Offene Punkte
 

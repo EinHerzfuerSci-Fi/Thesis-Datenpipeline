@@ -13,6 +13,7 @@ SCENARIOS = [
     "session_three_picos",
     "manual_stop",
     "gain_regulation",
+    "gated_capture",
     "command_rejections",
     "reboot_mid_run",
     "unsynced_start",

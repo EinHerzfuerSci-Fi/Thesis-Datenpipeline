@@ -31,6 +31,7 @@ def _capture(ill: str, dt: int, rng: random.Random) -> dict:
     }
     cap = {
         "ill": ill,
+        "gated": False,
         "led": led,
         "dt": dt,
         "gain": rng.randint(0, 12),
@@ -48,7 +49,7 @@ def data_message(
     dev: str, boot: int, run: int, seq: int, up: float, ts: int | None, rng: random.Random
 ) -> dict:
     return {
-        "v": 2,
+        "v": 3,
         "k": "data",
         "dev": dev,
         "fw": FW,

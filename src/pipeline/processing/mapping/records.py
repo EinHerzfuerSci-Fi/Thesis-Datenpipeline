@@ -68,6 +68,7 @@ def _capture(index: int, c: TcsCapture) -> dict[str, Any]:
     return {
         "capture_idx": index,
         "ill": c.illumination,
+        "gated": c.gated,
         "led_nir": c.led.nir,
         "led_blue": c.led.blue,
         "led_vis": c.led.vis,

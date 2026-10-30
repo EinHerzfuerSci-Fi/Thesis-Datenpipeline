@@ -582,7 +582,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT k.kanal, coalesce(d.device_name, m.device_id) || ' · ' || m.ill AS serie, k.wert\nFROM (\n  SELECT DISTINCT ON (m.device_id, m.ill) m.*\n  FROM tcs_captures m\n  WHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n    AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  ORDER BY m.device_id, m.ill, m.ts_device DESC, m.seq DESC, m.capture_idx DESC\n) m\nLEFT JOIN devices_current d USING (device_id)\nCROSS JOIN LATERAL (VALUES\n    (1, 'F1', m.f1),\n    (2, 'F2', m.f2),\n    (3, 'F3', m.f3),\n    (4, 'F4', m.f4),\n    (5, 'F5', m.f5),\n    (6, 'F6', m.f6),\n    (7, 'F7', m.f7),\n    (8, 'F8', m.f8),\n    (9, 'FZ', m.fz),\n    (10, 'FY', m.fy),\n    (11, 'FXL', m.fxl),\n    (12, 'NIR', m.nir),\n    (13, 'VIS', m.vis)\n) k(pos, kanal, wert)\nWHERE k.kanal = ANY (ARRAY[${kanal:sqlstring}]::text[])\nORDER BY k.pos, 2"
+          "rawSql": "SELECT k.kanal, coalesce(d.device_name, m.device_id) || ' · ' || m.ill || CASE WHEN m.gated THEN ' gated' ELSE '' END AS serie, k.wert\nFROM (\n  SELECT DISTINCT ON (m.device_id, m.ill, m.gated) m.*\n  FROM tcs_captures m\n  WHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n    AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  ORDER BY m.device_id, m.ill, m.gated, m.ts_device DESC, m.seq DESC, m.capture_idx DESC\n) m\nLEFT JOIN devices_current d USING (device_id)\nCROSS JOIN LATERAL (VALUES\n    (1, 'F1', m.f1),\n    (2, 'F2', m.f2),\n    (3, 'F3', m.f3),\n    (4, 'F4', m.f4),\n    (5, 'F5', m.f5),\n    (6, 'F6', m.f6),\n    (7, 'F7', m.f7),\n    (8, 'F8', m.f8),\n    (9, 'FZ', m.fz),\n    (10, 'FY', m.fy),\n    (11, 'FXL', m.fxl),\n    (12, 'NIR', m.nir),\n    (13, 'VIS', m.vis)\n) k(pos, kanal, wert)\nWHERE k.kanal = ANY (ARRAY[${kanal:sqlstring}]::text[])\nORDER BY k.pos, 2"
         }
       ],
       "transformations": [
@@ -647,7 +647,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval),\n  coalesce(d.device_name, m.device_id) || ' · ' || m.ill || ' · ' || k.kanal AS metric,\n  avg(k.wert) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nCROSS JOIN LATERAL (VALUES\n    (1, 'F1', m.f1),\n    (2, 'F2', m.f2),\n    (3, 'F3', m.f3),\n    (4, 'F4', m.f4),\n    (5, 'F5', m.f5),\n    (6, 'F6', m.f6),\n    (7, 'F7', m.f7),\n    (8, 'F8', m.f8),\n    (9, 'FZ', m.fz),\n    (10, 'FY', m.fy),\n    (11, 'FXL', m.fxl),\n    (12, 'NIR', m.nir),\n    (13, 'VIS', m.vis)\n) k(pos, kanal, wert)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND k.kanal = ANY (ARRAY[${kanal:sqlstring}]::text[])\nGROUP BY 1, 2\nORDER BY 1"
+          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval),\n  coalesce(d.device_name, m.device_id) || ' · ' || m.ill || CASE WHEN m.gated THEN ' gated' ELSE '' END || ' · ' || k.kanal AS metric,\n  avg(k.wert) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nCROSS JOIN LATERAL (VALUES\n    (1, 'F1', m.f1),\n    (2, 'F2', m.f2),\n    (3, 'F3', m.f3),\n    (4, 'F4', m.f4),\n    (5, 'F5', m.f5),\n    (6, 'F6', m.f6),\n    (7, 'F7', m.f7),\n    (8, 'F8', m.f8),\n    (9, 'FZ', m.fz),\n    (10, 'FY', m.fy),\n    (11, 'FXL', m.fxl),\n    (12, 'NIR', m.nir),\n    (13, 'VIS', m.vis)\n) k(pos, kanal, wert)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND k.kanal = ANY (ARRAY[${kanal:sqlstring}]::text[])\nGROUP BY 1, 2\nORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -701,7 +701,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) || ' · ' || m.ill AS metric, avg(m.lux) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND m.lux IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
+          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) || ' · ' || m.ill || CASE WHEN m.gated THEN ' gated' ELSE '' END AS metric, avg(m.lux) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND m.lux IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -755,7 +755,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) || ' · ' || m.ill AS metric, avg(m.cct) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND m.cct IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
+          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) || ' · ' || m.ill || CASE WHEN m.gated THEN ' gated' ELSE '' END AS metric, avg(m.cct) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND m.cct IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -809,7 +809,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) || ' · ' || m.ill AS metric, avg(m.gain) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND m.gain IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
+          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) || ' · ' || m.ill || CASE WHEN m.gated THEN ' gated' ELSE '' END AS metric, avg(m.gain) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\n  AND m.gain IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
         }
       ],
       "fieldConfig": {

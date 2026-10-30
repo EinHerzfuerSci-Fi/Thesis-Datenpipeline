@@ -101,11 +101,6 @@ CREATE TABLE runs (
     seq_start integer NULL CHECK (seq_start >= 0),
     profile text NULL,
     sample_interval_ms integer NULL CHECK (sample_interval_ms > 0),
-    capture_sequence text[] NULL
-        CONSTRAINT runs_capture_sequence_values
-        CHECK (capture_sequence <@ ARRAY['dark', 'nir', 'blue', 'vis']),
-    capture_settle_ms integer NULL CHECK (capture_settle_ms >= 0),
-    capture_on_ms integer NULL CHECK (capture_on_ms >= 0),
     gain_mode text NULL CHECK (gain_mode IN ('fixed', 'ams', 'dark')),
     gain_stages smallint[] NULL
         CONSTRAINT runs_gain_stages_values
@@ -138,9 +133,6 @@ CREATE TABLE runs (
             AND seq_start IS NOT NULL
             AND profile IS NOT NULL
             AND sample_interval_ms IS NOT NULL
-            AND capture_sequence IS NOT NULL
-            AND capture_settle_ms IS NOT NULL
-            AND capture_on_ms IS NOT NULL
             AND gain_mode IS NOT NULL)
     ),
 
@@ -171,6 +163,32 @@ CREATE TABLE runs (
             AND n_data IS NULL)
     )
 );
+
+CREATE TABLE run_captures (
+    device_id device_id_t NOT NULL,
+    run_id integer NOT NULL,
+    capture_idx smallint NOT NULL CHECK (capture_idx >= 0),
+    ill text NOT NULL CHECK (ill IN ('dark', 'nir', 'blue', 'vis')),
+    gap_ms integer NOT NULL CHECK (gap_ms >= 0),
+    settle_ms integer NOT NULL CHECK (settle_ms >= 0),
+    delay_ms integer NOT NULL CHECK (delay_ms >= 0),
+    on_ms integer NOT NULL CHECK (on_ms >= 0),
+    gated boolean NOT NULL GENERATED ALWAYS AS (delay_ms > 0) STORED,
+
+    PRIMARY KEY (device_id, run_id, capture_idx),
+    FOREIGN KEY (device_id, run_id) REFERENCES runs,
+
+    CONSTRAINT run_captures_timing CHECK (
+        CASE
+            WHEN ill = 'dark' THEN settle_ms = 0 AND delay_ms = 0 AND on_ms = 0
+            WHEN delay_ms > 0 THEN settle_ms > 0 AND on_ms = 0
+            ELSE on_ms > 0
+        END
+    )
+);
+
+CREATE UNIQUE INDEX run_captures_one_dark ON run_captures (device_id, run_id)
+    WHERE ill = 'dark';
 
 CREATE TABLE run_notes (
     device_id device_id_t NOT NULL,

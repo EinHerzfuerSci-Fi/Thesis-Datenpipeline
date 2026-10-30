@@ -21,7 +21,7 @@ def test_start_entspricht_der_spec():
     cmd = new_start(duration=600, profile="turbidity", session=None, now=lambda: 1.5)
     wire = json.loads(encode(cmd))
     assert wire == {
-        "v": 2,
+        "v": 3,
         "k": "cmd",
         "id": cmd.id,
         "act": "start",

@@ -35,12 +35,15 @@ from picosim.sensors import (
     Environment,
     SensorConfig,
     Sensors,
+    Step,
+    dark,
+    gated,
 )
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
-"""Wert von ``v``: Spec v0.3.0 bis v0.5.0 haben ``v2`` direkt geändert, ``v`` bleibt 2."""
+SCHEMA_VERSION = 3
+"""Wert von ``v`` in jedem Datensatz, wie die Firmware ab Spec 0.6.0."""
 
 
 @dataclass(frozen=True)
@@ -63,7 +66,7 @@ DEFAULT_ALARMS = (
 
 @dataclass(frozen=True)
 class Profile:
-    """Messprofil; ``cfg`` im run-Start (Spec 0.4.0)."""
+    """Messprofil; ``cfg`` im run-Start (Spec 0.4.0, Schritte seit 0.6.0)."""
 
     sample_interval_ms: int = 1000
     capture: Capture = field(default_factory=Capture)
@@ -72,9 +75,16 @@ class Profile:
         return {
             "sample_interval_ms": self.sample_interval_ms,
             "capture": {
-                "sequence": list(self.capture.sequence),
-                "settle_ms": self.capture.settle_ms,
-                "on_ms": self.capture.on_ms,
+                "captures": [
+                    {
+                        "ill": step.ill,
+                        "gap_ms": step.gap_ms,
+                        "settle_ms": step.settle_ms,
+                        "delay_ms": step.delay_ms,
+                        "on_ms": step.on_ms,
+                    }
+                    for step in self.capture.steps
+                ],
                 "gain_control": {
                     "mode": self.capture.gain_mode,
                     "stages": (
@@ -91,12 +101,18 @@ DEFAULT_PROFILE = "standard"
 DEFAULT_PROFILES: dict[str, Profile] = {
     DEFAULT_PROFILE: Profile(),
     "fast_nir": Profile(
-        sample_interval_ms=250, capture=Capture(sequence=("dark", "nir"), on_ms=20)
+        sample_interval_ms=250,
+        capture=Capture(steps=(dark(gap_ms=20), Step("nir", on_ms=20))),
     ),
     "agc_dark": Profile(
         capture=Capture(
-            sequence=("dark", "nir", "blue"), gain_mode="dark", gain_stages=(8, 9, 10, 11)
+            steps=(dark(), Step("nir"), Step("blue")),
+            gain_mode="dark",
+            gain_stages=(8, 9, 10, 11),
         )
+    ),
+    "afterglow": Profile(
+        capture=Capture(steps=(dark(), Step("blue"), gated("blue"), gated("vis")))
     ),
 }
 

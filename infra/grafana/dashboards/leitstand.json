@@ -508,7 +508,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT k.kanal, coalesce(d.device_name, m.device_id) || ' · ' || m.ill AS serie, k.wert\nFROM (\n  SELECT DISTINCT ON (m.device_id, m.ill) m.*\n  FROM tcs_captures m\n  WHERE $__timeFilter(m.ts_device) AND m.source = 'mqtt'\n  ORDER BY m.device_id, m.ill, m.ts_device DESC, m.seq DESC, m.capture_idx DESC\n) m\nLEFT JOIN devices_current d USING (device_id)\nCROSS JOIN LATERAL (VALUES\n    (1, 'F1', m.f1), (2, 'F2', m.f2), (3, 'F3', m.f3), (4, 'F4', m.f4),\n    (5, 'F5', m.f5), (6, 'F6', m.f6), (7, 'F7', m.f7), (8, 'F8', m.f8),\n    (9, 'FZ', m.fz), (10, 'FY', m.fy), (11, 'FXL', m.fxl), (12, 'NIR', m.nir), (13, 'VIS', m.vis)\n) k(pos, kanal, wert)\nORDER BY k.pos, 2"
+          "rawSql": "SELECT k.kanal, coalesce(d.device_name, m.device_id) || ' · ' || m.ill || CASE WHEN m.gated THEN ' gated' ELSE '' END AS serie, k.wert\nFROM (\n  SELECT DISTINCT ON (m.device_id, m.ill, m.gated) m.*\n  FROM tcs_captures m\n  WHERE $__timeFilter(m.ts_device) AND m.source = 'mqtt'\n  ORDER BY m.device_id, m.ill, m.gated, m.ts_device DESC, m.seq DESC, m.capture_idx DESC\n) m\nLEFT JOIN devices_current d USING (device_id)\nCROSS JOIN LATERAL (VALUES\n    (1, 'F1', m.f1), (2, 'F2', m.f2), (3, 'F3', m.f3), (4, 'F4', m.f4),\n    (5, 'F5', m.f5), (6, 'F6', m.f6), (7, 'F7', m.f7), (8, 'F8', m.f8),\n    (9, 'FZ', m.fz), (10, 'FY', m.fy), (11, 'FXL', m.fxl), (12, 'NIR', m.nir), (13, 'VIS', m.vis)\n) k(pos, kanal, wert)\nORDER BY k.pos, 2"
         }
       ],
       "transformations": [
@@ -573,7 +573,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT\n  coalesce(d.device_name, m.device_id) AS \"Pico\",\n  m.ill AS \"Beleuchtung\",\n  m.run_id AS \"Run\",\n  extract(epoch FROM now() - m.ts_received) AS \"Empfangen vor\",\n  m.lux AS \"Lux\",\n  m.cct AS \"CCT\",\n  m.gain AS \"Gain\",\n  m.atime AS \"atime\",\n  m.astep AS \"astep\",\n  m.sat AS \"Gesättigt\"\nFROM (\n  SELECT DISTINCT ON (m.device_id, m.ill) m.*\n  FROM tcs_captures m\n  WHERE $__timeFilter(m.ts_device) AND m.source = 'mqtt'\n  ORDER BY m.device_id, m.ill, m.ts_device DESC, m.seq DESC, m.capture_idx DESC\n) m\nLEFT JOIN devices_current d USING (device_id)\nORDER BY 1, 2"
+          "rawSql": "SELECT\n  coalesce(d.device_name, m.device_id) AS \"Pico\",\n  m.ill || CASE WHEN m.gated THEN ' gated' ELSE '' END AS \"Beleuchtung\",\n  m.run_id AS \"Run\",\n  extract(epoch FROM now() - m.ts_received) AS \"Empfangen vor\",\n  m.lux AS \"Lux\",\n  m.cct AS \"CCT\",\n  m.gain AS \"Gain\",\n  m.atime AS \"atime\",\n  m.astep AS \"astep\",\n  m.sat AS \"Gesättigt\"\nFROM (\n  SELECT DISTINCT ON (m.device_id, m.ill, m.gated) m.*\n  FROM tcs_captures m\n  WHERE $__timeFilter(m.ts_device) AND m.source = 'mqtt'\n  ORDER BY m.device_id, m.ill, m.gated, m.ts_device DESC, m.seq DESC, m.capture_idx DESC\n) m\nLEFT JOIN devices_current d USING (device_id)\nORDER BY 1, 2"
         }
       ],
       "fieldConfig": {

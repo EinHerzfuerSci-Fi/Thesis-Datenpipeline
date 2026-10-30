@@ -86,7 +86,7 @@ def data(n: int, *, start: int = 0, ts: datetime | None = None) -> list[RawMessa
     rows = []
     for seq in range(start, start + n):
         payload = (
-            f'{{"v":2,"k":"data","dev":"{DEV}","fw":"0.3.0","boot":0,"run":0,'
+            f'{{"v":3,"k":"data","dev":"{DEV}","fw":"0.3.0","boot":0,"run":0,'
             f'"seq":{seq},"up":{seq + 1}.0,"ts":null,'
             '"m":{"ds18b20":null,"dht22":null,"tcs3448":null}}'
         )

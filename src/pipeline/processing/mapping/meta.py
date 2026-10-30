@@ -1,5 +1,5 @@
 """Datensätze, die Metadaten füllen: ``info`` (``boots``) und ``run`` (``runs``,
-``run_events``), docs/plan-processor.md 5.3.
+``run_captures``, ``run_events``), docs/plan-processor.md 5.3.
 
 Die zuerst verarbeitete Quelle füllt die Zeile; die andere Quelle bekommt ``superseded``
 (ADR 0003, C1). Eine zweite Nachricht derselben Quelle mit anderer ``seq`` ist
@@ -9,7 +9,7 @@ Die zuerst verarbeitete Quelle füllt die Zeile; die andere Quelle bekommt ``sup
 from dataclasses import replace
 from typing import Any
 
-from datenspec.models import InfoRecord, RunEndRecord, RunStartRecord
+from datenspec.models import CaptureStep, InfoRecord, RunEndRecord, RunStartRecord
 
 from pipeline.processing.keys import BootRef, RunRef
 from pipeline.processing.mapping.common import (
@@ -107,13 +107,13 @@ def _start(tx: Tx, record: RunStartRecord, run: RunState | None, time: Any) -> E
         "seq_start": record.seq,
         "profile": record.profile,
         "sample_interval_ms": record.cfg.sample_interval_ms,
-        "capture_sequence": list(record.cfg.capture.sequence),
-        "capture_settle_ms": record.cfg.capture.settle_ms,
-        "capture_on_ms": record.cfg.capture.on_ms,
         "gain_mode": gain.mode,
         "gain_stages": None if gain.stages is None else list(gain.stages),
     }
     tx.ensure_session(record.session)
+    # Ein Start füllt die Messreihe genau einmal (sonst _second), also auch ihre Schritte.
+    for index, step in enumerate(record.cfg.capture.captures):
+        tx.add_row("run_captures", _capture_step(record, index, step))
     source, raw_id = tx.row.source, tx.row.id
     if run is None:
         new = RunState(
@@ -140,6 +140,21 @@ def _start(tx: Tx, record: RunStartRecord, run: RunState | None, time: Any) -> E
         tx.put_run(new)
         tx.add_event(new, run.state, "run_start", record.cmd_id)
     return tx.done()
+
+
+def _capture_step(
+    record: RunStartRecord, index: int, step: CaptureStep
+) -> dict[str, Any]:
+    return {
+        "device_id": record.device_id,
+        "run_id": record.run,
+        "capture_idx": index,
+        "ill": step.illumination,
+        "gap_ms": step.gap_ms,
+        "settle_ms": step.settle_ms,
+        "delay_ms": step.delay_ms,
+        "on_ms": step.on_ms,
+    }
 
 
 def _end(tx: Tx, record: RunEndRecord, run: RunState | None, time: Any) -> Effects:

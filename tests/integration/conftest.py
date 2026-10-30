@@ -81,8 +81,8 @@ def raw_db_session() -> Iterator[RawDb]:
 TRUNCATE_ALL = (
     "TRUNCATE raw_messages, imports, ingest_events, raw_processing, measurements, "
     "tcs_captures, telemetry, alerts, errors, logs, command_acks, commands, "
-    "device_status, annotations, run_events, run_tags, runs, sessions, boots, devices, "
-    "clock_corrections RESTART IDENTITY"
+    "device_status, annotations, run_events, run_tags, run_captures, runs, sessions, "
+    "boots, devices, clock_corrections RESTART IDENTITY"
 )
 
 

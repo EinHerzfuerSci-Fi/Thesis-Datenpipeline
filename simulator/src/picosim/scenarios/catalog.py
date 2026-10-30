@@ -61,6 +61,13 @@ def gain_regulation(w: World) -> None:
     w.at(5, lambda: w.laptop.start(w.picos[0].dev, dur=20, profile="agc_dark"))
 
 
+@scenario("gated_capture", duration_s=30)
+def gated_capture(w: World) -> None:
+    """Start mit Profil afterglow: beleuchtete und gated Aufnahmen mit eigenem Timing je
+    Schritt (Spec 0.6.0)."""
+    w.at(5, lambda: w.laptop.start(w.picos[0].dev, dur=20, profile="afterglow"))
+
+
 @scenario("command_rejections", duration_s=45)
 def command_rejections(w: World) -> None:
     """Start mit unbekanntem Profil, Start während einer laufenden Messreihe und Stopp mit

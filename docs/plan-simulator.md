@@ -111,7 +111,7 @@ Deterministische Signalmodelle mit Rauschen aus dem Seed (`numpy.random.Generato
 
 - **DHT22**: `t` in °C (langsame Sinus-Drift um 22 °C + Rauschen), `rh` als Anteil 0…1 (nicht Prozent).
 - **DS18B20**: ein Eintrag unter der ROM-ID aus `info.ds18b20.rom`; optional der Einschaltwert 85,0 °C (verdächtig, aber gültig) und `null` bei Fehlmessung.
-- **TCS3448**: eine Messung pro Eintrag in `info.capture.sequence` (`dark`, `nir`, `blue`, `vis`), `dt` aus `settle_ms`/`on_ms`, Gain 0…12, `atime`/`astep`, Rohcounts ≤ min(65535, (atime+1)·(astep+1)), `sat` bei Vollausschlag, LED-Duty passend zur Beleuchtung.
+- **TCS3448**: eine Messung pro Schritt in `cfg.capture.captures` (`dark`, `nir`, `blue`, `vis`; Spec 0.6.0), `dt` aus `gap_ms`/`settle_ms`/`delay_ms` und der Integration bzw. `on_ms` der Schritte davor; gated Schritte (`delay_ms > 0`) sehen nur Nachleuchten (F7/F8, exponentiell mit `delay_ms`), Gain 0…12, `atime`/`astep`, Rohcounts ≤ min(65535, (atime+1)·(astep+1)), `sat` bei Vollausschlag, LED-Duty passend zur Beleuchtung.
 - **Ausfall**: Sensor als Ganzes `null` (DHT22, DS18B20, TCS3448 einzeln), auch passend zu `info.sensors`.
 
 **Alarme**: Schwellwerte mit Hysterese auf DHT22-Temperatur und -Feuchte erzeugen `alert` (`raised`/`cleared`, `ref_seq` = auslösender `data`-Datensatz) auf `thesis/<dev>/alert/<id>`, retained.
@@ -233,6 +233,7 @@ Ein Test besteht dann im Kern aus `manifest = simulate("mqtt_outage")` und `asse
 | `session_three_picos` | Session, `thesis/all/cmd`, 3 Acks, 3 Messreihen, Tags, Annotation | ✅ |
 | `manual_stop` | Standarddauer bei `dur = null`, `reason = manual` mit `cmd_id` | ✅ |
 | `gain_regulation` | Profil `agc_dark`: `gain_control.mode = dark`, Gain je Aufnahme aus `stages`, `runs.gain_*` (Spec 0.5.0) | ✅ |
+| `gated_capture` | Profil `afterglow`: `dark`, `blue`, gated `blue` und gated `vis` mit eigenem Timing je Schritt, `run_captures`, `tcs_captures.gated` (Spec 0.6.0) | ✅ |
 | `command_rejections` | Start während laufender Messreihe und Stopp mit falscher `run`: `ack rejected` | ✅ |
 | `reboot_mid_run` | kein Ende-Datensatz (`aborted` per Beleg), Boot-Wechsel, `info` neu, Last Will | ✅ |
 | `unsynced_start` | `ts = null` bis zur ersten Synchronisation | ✅ |

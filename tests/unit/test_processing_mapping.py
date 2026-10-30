@@ -27,6 +27,7 @@ CLEAN = [
     "session_three_picos",
     "manual_stop",
     "gain_regulation",
+    "gated_capture",
     "command_rejections",
     "reboot_mid_run",
     "unsynced_start",
@@ -77,6 +78,10 @@ def test_zeilen_und_messreihen_wie_im_manifest(name):
     assert tables["measurements"] == kinds["data"]
     assert tables["tcs_captures"] == sum(
         len(m["m"]["tcs3448"] or ()) for m in sent if m["k"] == "data"
+    )
+    starts = [m for m in sent if m["k"] == "run" and m["ev"] == "start"]
+    assert tables["run_captures"] == sum(
+        len(m["cfg"]["capture"]["captures"]) for m in starts
     )
     assert tables["telemetry"] == kinds["tele"]
     assert tables["logs"] == kinds["log"]
@@ -299,3 +304,17 @@ def test_bekannter_boot_aus_dem_cache():
     if row.values["ts_quality"] == "estimated":
         assert row.values["ts_device"] > anchor
     assert row.values["uptime_ms"] == round(up * 1000)
+
+
+def test_schritte_und_gated_aus_dem_profil():
+    _, overlay = process([raw for _, raw in rows(scenario("gated_capture"))])
+    steps = [r.values for r in overlay.rows if r.table == "run_captures"]
+    assert [(v["capture_idx"], v["ill"], v["delay_ms"]) for v in steps] == [
+        (0, "dark", 0),
+        (1, "blue", 0),
+        (2, "blue", 10),
+        (3, "vis", 10),
+    ]
+    captures = [r.values for r in overlay.rows if r.table == "tcs_captures"]
+    assert captures
+    assert all(c["gated"] == (c["capture_idx"] >= 2) for c in captures)

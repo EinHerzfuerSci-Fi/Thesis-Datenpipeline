@@ -48,6 +48,7 @@ PROJECTION_TABLES = (
     "annotations",
     "run_events",
     "run_tags",
+    "run_captures",
     "runs",
     "sessions",
     "boots",
@@ -57,7 +58,8 @@ PROJECTION_TABLES = (
 
 _TRUNCATE = (
     "TRUNCATE raw_processing, measurements, tcs_captures, telemetry, alerts, errors, logs,"
-    " command_acks, commands, device_status, annotations, run_events, run_tags, runs,"
+    " command_acks, commands, device_status, annotations, run_events, run_tags,"
+    " run_captures, runs,"
     " sessions, boots, devices, clock_corrections RESTART IDENTITY"
 )
 

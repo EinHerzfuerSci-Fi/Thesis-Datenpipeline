@@ -30,6 +30,7 @@ SCENARIOS = [
     "session_three_picos",
     "manual_stop",
     "gain_regulation",
+    "gated_capture",
     "command_rejections",
     "reboot_mid_run",
     "unsynced_start",
@@ -142,8 +143,18 @@ def test_status_von_ungueltigem_geraet():
         ("{}", "schema", "union_tag_not_found"),
         ('{"k":"zzz"}', "schema", "union_tag_invalid"),
         ('{"v":1,"k":"tele","dev":"e6614103e7a1b2c3","boot":4,"seq":7}', "schema", None),
+        # Spec 0.6.0: data und run-Start verlangen v3 (Timing je Aufnahme, gated).
+        ('{"v":2,"k":"data","dev":"e6614103e7a1b2c3","boot":4,"seq":7}', "schema", None),
     ],
-    ids=["abgeschnitten", "liste", "string", "leer", "unbekanntes_k", "version_1"],
+    ids=[
+        "abgeschnitten",
+        "liste",
+        "string",
+        "leer",
+        "unbekanntes_k",
+        "version_1",
+        "data_version_2",
+    ],
 )
 def test_json_und_schema(payload, stage, code):
     result = parse(row(payload, topic=None))

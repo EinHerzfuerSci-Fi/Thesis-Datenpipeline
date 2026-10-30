@@ -59,7 +59,7 @@ flowchart LR
 
 ## 3. Datenmodell der Nachrichten
 
-Die verbindliche Definition sind die Pydantic-Modelle im Paket `datenspec` aus dem Schema-Repo, eingebunden als Submodul `external/Thesis-Datenspec` (Pfadquelle in `pyproject.toml`; der Stand ist der Commit des Submoduls, derzeit v0.5.5). Die daraus erzeugten JSON-Schemas liegen dort unter [`schemas/`](../external/Thesis-Datenspec/schemas/). Die Nachrichten tragen weiter Schema-Version `v` = 2 (v0.3.0 bis v0.5.0 haben `v2` direkt geändert, weil es noch keine Daten gab). Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
+Die verbindliche Definition sind die Pydantic-Modelle im Paket `datenspec` aus dem Schema-Repo, eingebunden als Submodul `external/Thesis-Datenspec` (Pfadquelle in `pyproject.toml`; der Stand ist der Commit des Submoduls, derzeit v0.6.0). Die daraus erzeugten JSON-Schemas liegen dort unter [`schemas/`](../external/Thesis-Datenspec/schemas/). Die Nachrichten tragen Schema-Version `v` = 3 (seit v0.6.0; v0.3.0 bis v0.5.0 hatten `v2` direkt geändert, weil es noch keine Daten gab). `data` und `run`-Start verlangen `v` = 3, alle anderen Typen nehmen 2 und 3. Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
 
 ### Header jedes Pico-Datensatzes
 
@@ -105,7 +105,7 @@ Einen eigenen Sync-Typ gibt es nicht; die letzte Synchronisation steht in `tele.
 
 `seq` zählt **pro Typ**, damit sich Verluste je Typ direkt erkennen lassen und Typen mit nur einem Übertragungsweg keine Scheinlücken erzeugen. Messwerte gibt es nur in Messreihen und zählen daher pro Messreihe ab 0, alle anderen Typen pro Boot. Unique-Key laut Schema: `(dev, run, seq)` für `data`, `(dev, boot, k, seq)` sonst. `run_end.n_data` nennt die Anzahl der `data`-Datensätze; ihre `seq` laufen von 0 bis `n_data − 1`. Ein Neustart beendet eine laufende Messreihe.
 
-Ändert sich das Format brechend, entsteht eine neue Schema-Version. Die Änderungen `v1` → `v2` stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2). Mit `v1` wurden nie Daten erzeugt; der Parser liest nur `v2` (`MIN_SCHEMA_VERSION = 2`). Sobald es echte Daten gibt, muss er jede Version lesen können, in der Daten vorliegen, damit ältere SD-Karten importierbar bleiben.
+Ändert sich das Format brechend, entsteht eine neue Schema-Version. Die Änderungen `v1` → `v2` stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2). Die Änderungen zu `v3` stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#schemaänderungen-in-datenspec-v060-schema-v3). Mit `v1` wurden nie Daten erzeugt; die `v2`-Daten von Firmware 1.0.0 wurden mit dem Wechsel auf `v3` bewusst ein letztes Mal verworfen (Roh-DB neu, 2026-10-30), `v2`-`data` und -`run`-Starts lehnt der Parser ab. Ab `v3` muss er jede Version lesen können, in der Daten vorliegen, damit ältere SD-Karten importierbar bleiben; Migrationen nur noch vorwärts.
 
 ## 4. Komponenten
 
@@ -175,7 +175,7 @@ Für längeren Offline-Betrieb wäre ein externes RTC-Modul mit Batterie (z. B. 
 Die Laptop-CLI (`src/pipeline/control/`) sendet `start`- und `stop`-Befehle über MQTT.
 
 - **Start** (`act: start`): mit `dur`, optional einer gemeinsamen `session` für mehrere Picos und einem Messprofil `profile` (seit `datenspec` v0.4.0). `dur = null` bedeutet die Standarddauer aus der Pico-Konfiguration, `profile = null` das Standardprofil des Picos; ein unbekanntes Profil lehnt der Pico ab (`ack` mit `res: rejected`). Die `run`-ID vergibt der Pico.
-- **Messprofile:** Der Pico hält seine Profile (Name → Messintervall und Ablauf des TCS3448-Zyklus) in einer Datei; `info.profiles` nennt die Namen und das Standardprofil. Der Start-Datensatz der Messreihe trägt das genutzte Profil und dessen Einstellungen (`cfg`), seit v0.5.0 auch die Gain-Regelung (`cfg.capture.gain_control`: `fixed`, `ams` oder `dark` mit den erlaubten Stufen); sie landen in `runs`.
+- **Messprofile:** Der Pico hält seine Profile (Name → Messintervall und Ablauf des TCS3448-Zyklus) in einer Datei; `info.profiles` nennt die Namen und das Standardprofil. Der Start-Datensatz der Messreihe trägt das genutzte Profil und dessen Einstellungen (`cfg`), seit v0.5.0 auch die Gain-Regelung (`cfg.capture.gain_control`: `fixed`, `ams` oder `dark` mit den erlaubten Stufen), seit v0.6.0 die Schritte des Zyklus mit eigenem Timing (`cfg.capture.captures`: `ill`, `gap_ms`, `settle_ms`, `delay_ms`, `on_ms`; `delay_ms > 0` ist eine gated Aufnahme im Dunkeln nach dem Puls); sie landen in `runs` und `run_captures`.
 - **Stopp** (`act: stop`): nennt `run`. Passt sie nicht zur laufenden Messreihe, lehnt der Pico ab (`ack` mit `res: rejected`).
 - Jeder Befehl trägt eine eindeutige `id` (UUID). Jeder Pico, der ihn erhält, antwortet mit einem `ack` (`cmd_id`, `res`); bei `thesis/all/cmd` also ein Ack pro Pico. Der `run`-Datensatz nennt die `cmd_id`, die ihn ausgelöst hat.
 - **Befehle werden nie retained gesendet**, sonst würde ein alter Stopp nach einem Reconnect die nächste Messreihe beenden.
@@ -315,7 +315,7 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | `raw_messages` | Hypertable (`ts_received`) | jede empfangene MQTT-Nachricht und SD-Zeile im Original, inkl. Duplikaten, `decode_note`, `import_id` |
 | `raw_processing` | Hypertable (`ts_received`) | Verarbeitungsstand pro Nachricht: `result`, Fehler, Schlüssel des Datensatzes, `duplicate_of` ([ADR 0003](adr/0003-ingest-elt.md)) |
 | `measurements` | Hypertable (`ts_device`) | ein Messzyklus (`data`): DHT22, DS18B20 |
-| `tcs_captures` | Hypertable (`ts_device`) | TCS3448, eine Zeile pro Messung mit Beleuchtung, Gain, Rohcounts |
+| `tcs_captures` | Hypertable (`ts_device`) | TCS3448, eine Zeile pro Messung mit Beleuchtung, `gated`, Gain, Rohcounts |
 | `telemetry` | Hypertable (`ts_device`) | Gesundheits-Snapshot (`tele`) inkl. NTP-Status |
 | `alerts` | normal | Alarmwechsel vom Pico (`alert`) |
 | `errors` | normal | Fehler aus Firmware-Modulen (`err`) |
@@ -326,6 +326,7 @@ Die Entscheidungen samt verworfener Alternativen stehen in [ADR 0001](adr/0001-r
 | `device_status` | normal | Verlauf online/offline aus `status` (Last Will); retained Zustellungen markiert |
 | `boots` | normal | Konfiguration pro Boot (`info`): Firmware, Sensoren, LEDs |
 | `runs` | normal | Messreihen: Profil und Messablauf (`cfg`), `state` (`running`/`finished`), `end_reason`, `sd_imported_at`, verweist auf `boots`; `aborted`/`overdue` berechnet die View `runs_current` |
+| `run_captures` | normal | Schritte des TCS3448-Zyklus je Messreihe mit Timing; `capture_idx` passt zu `tcs_captures` |
 | `run_events` | normal | Statushistorie der Messreihen |
 | `sessions` | normal | gemeinsam gestartete Messreihen mit Titel |
 | `run_tags` | normal | Historie der Key/Value-Tags pro Messreihe (aus `tag`), aktueller Stand per View |
