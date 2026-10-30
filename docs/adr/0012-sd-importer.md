@@ -1,7 +1,7 @@
 # ADR 0012: SD-Importer (`sd-importer`)
 
 Stand: 2026-10-20
-Status: Entwurf; alle Fragen entschieden (2026-10-20), noch nicht umgesetzt. Umsetzung nach [`plan-sd-import.md`](../plan-sd-import.md)
+Status: umgesetzt (2026-10-22) nach [`plan-sd-import.md`](../plan-sd-import.md); Befunde aus der Umsetzung in E2 und unter „Folgen“
 
 Legt fest, wie Dateien von der SD-Karte eines Pico in die Rohdaten-DB gelangen: wie der Importer läuft, wie er neue Dateien erkennt, in welcher Reihenfolge er archiviert und schreibt und welche Dateien und Zeilen er annimmt. Grundlage: [`architecture.md`](../architecture.md) §4.4 (SD-Importer), [ADR 0002](0002-rohdaten-db-spalten.md) (`imports`, `raw_messages`), [ADR 0003](0003-ingest-elt.md) D (eine Transaktion pro Datei, Abschluss durch `processor`) und der dort offene Punkt zum SD-Importer, [ADR 0004](0004-logging.md) (Log-Ereignisse), [ADR 0005](0005-metriken.md) B3 (Metriken), [ADR 0006](0006-mqtt-ingest.md) (gemeinsame Bausteine `decode.py`, `raw_store.py`, Ersatzzeile), [ADR 0008](0008-backup.md) H (Archiv als zweite Quelle, Betriebsregel für die Karte), [ADR 0009](0009-processor.md) (Abschluss der Importe, `imported_at` = `ts_received`), [ADR 0011](0011-befehls-bridge.md) (Muster für einen HTTP-Endpunkt aus Grafana). Punkte in diesen Dokumenten, die sich dadurch ändern, sind dort mit **(angepasst durch ADR 0012)** markiert.
 
@@ -193,7 +193,9 @@ Scheitert auch die Ersatzzeile, wird die ganze Transaktion zurückgerollt: ERROR
 | Archivieren scheitert (Platte voll, Rechte) | ERROR, nichts in der DB, Datei bleibt liegen, neuer Versuch im nächsten Scan |
 | SIGTERM während eines Imports | Transaktion zurückrollen, Datei bleibt liegen, Exit 0 |
 
-Vorschlag: kein Advisory-Lock. Es läuft ein Dienst, und `file_hash UNIQUE` schließt doppelte Importe ohnehin aus, auch mit der CLI daneben (A1).
+Vorschlag war: kein Advisory-Lock, weil `file_hash UNIQUE` doppelte Importe ohnehin ausschließt (A1).
+
+**Befund bei der Umsetzung (2026-10-22):** Der Integrationstest „Gleichzeitig“ lief in einen Deadlock. Das wartende `INSERT` des zweiten Imports hält eine Sperre auf `imports`, während das `COPY` des ersten beim Anlegen eines neuen Chunks von `raw_messages` (TimescaleDB kopiert den Fremdschlüssel auf `imports` in den Chunk) eine stärkere Sperre auf `imports` braucht. PostgreSQL bricht einen der beiden ab (`DeadlockDetected`, für die Dienste ein vorübergehender Fehler mit irreführendem „Verbindung verloren“). Deshalb nimmt `land_file` vor dem `INSERT` eine **transaktionsgebundene Advisory-Sperre je Hash** (`pg_advisory_xact_lock`, Schlüssel aus den ersten 16 Hex-Zeichen): Der zweite wartet vor dem `INSERT`, ohne Sperre auf `imports`, und bekommt danach sauber die `UniqueViolation` (C2). Kein neues Recht nötig.
 
 ## F. Testdaten
 
@@ -213,11 +215,25 @@ Folge: Einen Ende-zu-Ende-Test des SD-Wegs gegen den laufenden Stack (wie `run_e
 - ADR 0005, B3 bekommt `known` als Wert von `status` und zwei Zähler (übersprungene Zeilen, Ersatzzeilen).
 - ADR 0004, D2 bekommt Log-Ereignisse für bekannte Dateien, fremde Dateien, unlesbare Dateien und übersprungene Zeilen; `plan-simulator.md` §6 „Nullbytes am Dateiende“: Steht der NUL-Block nach einem `\n`, wird die Zeile übersprungen statt mit `decode_note` angelandet. Beides wird mit der Umsetzung angepasst (`plan-sd-import.md`, 14).
 - Keine Migration: `imports` und `raw_messages` haben alle nötigen Spalten, `ingestor` hat die Rechte.
+- Umgesetzt (2026-10-22): `serve` nimmt `--inbox`, `--archive`, `--events/--no-events`, `--stable-s`, `--poll-s` (Standard aus den Konstanten; die Optionen braucht die Testumgebung). Die CLI nimmt eine direkt genannte Datei, wie sie ist, und filtert nur Ordner (D1). `setup_logging()` schreibt für die CLI nach stderr. `picosim` schreibt mit `--sd-dir` eine Datei je Boot (`<dev>/boot_<NNNN>.jsonl`, geratenes Format, F) und beschreibt sie im Manifest; Szenarien `lost_end_then_sd` und `sd_power_loss`.
+
+## Messung (2026-10-22, Schritt 8 des Plans)
+
+`uv run python benchmarks/sd_import/measure.py` (M-Serie-Mac, OrbStack, eigene TimescaleDB im Container; ein Pico, eine Messreihe über 24 h bei 1 Hz, Datei aus `picosim`):
+
+| Größe | Wert |
+|---|---|
+| Datei | 87.945 Zeilen, 116,6 MB |
+| `import_file` gesamt | 2,6 s (Archiv kopieren + hashen 0,12 s, Transaktion zählen + `COPY` 2,47 s) |
+| Durchsatz Importer | ≈ 33.800 Zeilen/s, ≈ 45 MB/s; 0,9 s CPU |
+| `processor` bis alle Zeilen verarbeitet | 35,1 s (≈ 2.500 Nachrichten/s, 12,3 s CPU); Import nach 35,4 s `complete` |
+
+Die Transaktion liegt weit unter `PROCESSING_WINDOW_S` (600 s); der `processor` findet die Zeilen im Fenster, nicht erst im stündlichen Durchlauf (plan-sd-import.md, 5.3). Der Importer ist um eine Größenordnung schneller als der `processor`; die Erwartung aus dem Plan („wenige Sekunden“ bzw. „~25 s“) trifft zu.
 
 ## Offene Punkte
 
 - Dateiformat der Firmware (Aufteilung, Namen, Endung); danach Filter (D1) und `SdSink` in `picosim` abgleichen.
-- Ob watchdog-Ereignisse über den Bind-Mount unter OrbStack ankommen und ob der Container (UID 10001) im eingebundenen `data/` schreiben, umbenennen und `chmod` setzen kann; unter Linux-Hosts ggf. Besitzer der Ordner anpassen.
+- Ob watchdog-Ereignisse über den Bind-Mount unter OrbStack ankommen und ob der Container (UID 10001) im eingebundenen `data/` schreiben, umbenennen und `chmod` setzen kann; unter Linux-Hosts ggf. Besitzer der Ordner anpassen. **Stand 2026-10-22:** Der Dienst läuft im Stack (`healthy`, Scrape-Ziel `up`); die Prüfung mit einer echten Datei in `data/sd_inbox/` steht noch aus, weil sie Zeilen in der echten Rohdaten-DB hinterlässt. Kommen keine Ereignisse an, greift der Scan alle 30 s.
 - Grafana-Endpunkt (A3): eingesteckte Karten im laufenden Container sichtbar? Schnittstelle, Rolle und Dashboard in einem eigenen Schritt.
 - Ob ein Alarm auf eine stauende Inbox (`pipeline_sd_inbox_files` lange über 0) nötig ist.
 - **Namen** (`known/`, `import_file`, Konstanten, Metriken) sind Vorschläge.

@@ -11,4 +11,4 @@ scrape_configs:
   # Ziele in Prometheus auf "down".
   - job_name: pipeline
     static_configs:
-      - targets: ["ingestor:8000", "processor:8000", "cmd-bridge:8000"]
+      - targets: ["ingestor:8000", "sd-importer:8000", "processor:8000", "cmd-bridge:8000"]

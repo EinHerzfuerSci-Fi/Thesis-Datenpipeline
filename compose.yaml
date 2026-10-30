@@ -245,10 +245,24 @@ services:
       MQTT_USERNAME: ingestor
       MQTT_PASSWORD: ${MQTT_INGESTOR_PASSWORD:?in .env setzen}
 
-  # sd-importer (pipeline.sd_import, Rolle ingestor, Volumes data/sd_inbox und
-  # data/archive) und evaluator (pipeline.evaluation, Rolle evaluator, Volume
-  # data/exports) folgen mit ihrer Umsetzung (docs/architecture.md). Ohne __main__ im Paket
-  # stürzten sie beim Start ab und hielten `up --wait` auf.
+  sd-importer:
+    <<: *pipeline
+    # Überwacht data/sd_inbox und archiviert nach data/archive (docs/adr/0012-sd-importer.md).
+    # Dieselbe DB-Rolle wie der ingestor, kein Broker, kein Host-Port. Die CLI läuft im
+    # selben Image: `uv run tools/dev.py sd-import <pfad>` (A2).
+    command: ["python", "-m", "pipeline.sd_import", "serve"]
+    healthcheck: *healthcheck-metrics
+    environment:
+      <<: *pipeline-env
+      RAW_DB_USER: ingestor
+      RAW_DB_PASSWORD: ${RAW_DB_INGESTOR_PASSWORD:?in .env setzen}
+    volumes:
+      - ./data/sd_inbox:/data/sd_inbox
+      - ./data/archive:/data/archive
+
+  # evaluator (pipeline.evaluation, Rolle evaluator, Volume data/exports) folgt mit seiner
+  # Umsetzung (docs/architecture.md). Ohne __main__ im Paket stürzte er beim Start ab und
+  # hielte `up --wait` auf.
 
   processor:
     <<: *pipeline

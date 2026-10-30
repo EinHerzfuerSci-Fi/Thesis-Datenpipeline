@@ -677,6 +677,60 @@
       }
     },
     {
+      "id": 12,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "NIR-Kanal über Zeit",
+      "description": "Rohwert (counts) des TCS3448-Kanals NIR je Pico und Beleuchtung. Unabhängig von der Variable TCS-Kanal; mit Beleuchtung eingrenzen.",
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(m.ts_device, $__interval), coalesce(d.device_name, m.device_id) || ' · ' || m.ill || CASE WHEN m.gated THEN ' gated' ELSE '' END AS metric, avg(m.nir) AS wert\nFROM tcs_captures m\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(m.ts_device)\n  AND m.source = ${source:sqlstring}\n  AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  AND (m.device_id || ':' || m.run_id) = ANY (ARRAY[${run:sqlstring}]::text[])\n  AND m.ill = ANY (ARRAY[${ill:sqlstring}]::text[])\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "id": 9,
       "datasource": {
         "type": "grafana-postgresql-datasource",
@@ -687,7 +741,7 @@
       "description": "lux je Pico und Beleuchtung, auf dem Pico mit der Herstellerbibliothek berechnet; die Rohwerte sind maßgeblich.",
       "gridPos": {
         "x": 0,
-        "y": 27,
+        "y": 36,
         "w": 8,
         "h": 8
       },
@@ -741,7 +795,7 @@
       "description": "cct je Pico und Beleuchtung, auf dem Pico berechnet.",
       "gridPos": {
         "x": 8,
-        "y": 27,
+        "y": 36,
         "w": 8,
         "h": 8
       },
@@ -795,7 +849,7 @@
       "description": "Gain-Index 0…12 (Faktor 0,5…2048) je Pico und Beleuchtung; mit AGC der tatsächlich genutzte. Erklärt Sprünge in den Rohwerten.",
       "gridPos": {
         "x": 16,
-        "y": 27,
+        "y": 36,
         "w": 8,
         "h": 8
       },

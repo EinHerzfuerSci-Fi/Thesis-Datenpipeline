@@ -247,6 +247,51 @@ def rebuild_raw(
     )
 
 
+@app.command("sd-import")
+def sd_import(
+    paths: Annotated[
+        list[Path],
+        typer.Argument(exists=True, resolve_path=True, help="Dateien oder Ordner"),
+    ],
+) -> None:
+    """SD-Dateien oder Ordner importieren (docs/adr/0012-sd-importer.md, A2).
+
+    Bindet jeden Pfad nur lesend unter /import/<n> in den Container ein und startet dort
+    den Importer (Rolle ingestor, Archiv data/archive). Eine Zeile je Datei (landed,
+    known, failed, error); Exit 1, wenn eine Datei nicht landed oder known ist. Setzt
+    eine laufende Rohdaten-DB voraus (`up`).
+    """
+    running = subprocess.run(
+        ["docker", "compose", "ps", "-q", "db-raw"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    if not running:
+        typer.echo("db-raw läuft nicht; vorher `uv run tools/dev.py up`.", err=True)
+        raise typer.Exit(1)
+    mounts: list[str] = []
+    targets: list[str] = []
+    for n, path in enumerate(paths):
+        host = path if path.is_dir() else path.parent
+        mounts += ["-v", f"{host}:/import/{n}:ro"]
+        targets.append(f"/import/{n}" if path.is_dir() else f"/import/{n}/{path.name}")
+    compose(
+        *PIPELINE_PROFILE,
+        "run",
+        "--rm",
+        "--no-deps",
+        *mounts,
+        "sd-importer",
+        "python",
+        "-m",
+        "pipeline.sd_import",
+        "import",
+        *targets,
+    )
+
+
 @app.command()
 def check() -> None:
     """Lint, Format, Typen und Unit-Tests prüfen."""

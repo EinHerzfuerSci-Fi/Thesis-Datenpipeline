@@ -14,11 +14,14 @@ import json
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from picosim import topics
 from picosim.bus import Sent
 from picosim.clock import PicoClock
+
+if TYPE_CHECKING:
+    from picosim.sd import SdFile
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,8 @@ class Manifest:
     generated: list[Sent] = field(default_factory=list)
     lost: list[Sent] = field(default_factory=list)
     faults: list[FaultEvent] = field(default_factory=list)
+    sd_files: list[SdFile] = field(default_factory=list)
+    """SD-Dateien mit erwartetem Ergebnis je Zeile und Import-Status (ADR 0012, F)."""
 
     def device(self, dev: str, name: str) -> DeviceTruth:
         return self.devices.setdefault(dev, DeviceTruth(dev, name))
@@ -120,6 +125,7 @@ class Manifest:
             "expected": self.expected(),
             "lost": dict(Counter(topics.kind_of(s.topic) or "?" for s in self.lost)),
             "faults": [asdict(f) for f in self.faults],
+            "sd_files": [f.to_json() for f in self.sd_files],
             "devices": {
                 dev: {
                     "name": d.name,

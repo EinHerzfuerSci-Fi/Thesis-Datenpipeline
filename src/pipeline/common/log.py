@@ -1,7 +1,7 @@
 """Logging der Pipeline-Dienste, siehe docs/adr/0004-logging.md.
 
 Jeder Dienst ruft als Erstes ``setup_logging()`` auf. Danach wird jede Meldung eine
-JSON-Zeile auf stdout::
+JSON-Zeile auf stdout (bzw. dem übergebenen Stream)::
 
     {"ts": "2026-10-02T08:00:00.123Z", "level": "INFO", "service": "migrate",
      "logger": "pipeline.migrate", "msg": "Migration angewendet",
@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import MappingProxyType, TracebackType
-from typing import Any
+from typing import Any, TextIO
 
 from pipeline.common.config.pipeline import (
     DB_OUTAGE_ERROR_AFTER_S,
@@ -123,14 +123,18 @@ class MetricsHandler(logging.Handler):
         LOG_MESSAGES.labels(level=record.levelname).inc()
 
 
-def setup_logging() -> None:
-    """Logging des Prozesses einrichten (ADR 0004, E1)."""
-    stdout = logging.StreamHandler(sys.stdout)
-    stdout.setFormatter(JsonFormatter(service_name()))
+def setup_logging(stream: TextIO | None = None) -> None:
+    """Logging des Prozesses einrichten (ADR 0004, E1).
+
+    ``stream`` ist stdout; die CLI des SD-Importers nimmt stderr, weil ihre Ergebniszeilen
+    auf stdout gehören (ADR 0012, A2).
+    """
+    handler = logging.StreamHandler(stream if stream is not None else sys.stdout)
+    handler.setFormatter(JsonFormatter(service_name()))
 
     root = logging.getLogger()
     root.handlers.clear()
-    root.addHandler(stdout)
+    root.addHandler(handler)
     root.addHandler(MetricsHandler())
     root.setLevel(LOG_LEVEL_LIBS)
     logging.getLogger("pipeline").setLevel(LOG_LEVEL)

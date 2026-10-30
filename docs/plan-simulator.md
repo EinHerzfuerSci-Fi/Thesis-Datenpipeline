@@ -1,7 +1,7 @@
 # Plan: Pico-Simulator für Tests der Pipeline
 
 Stand: 2026-10-06 (§4–§7 und Schritt 3 für den `processor` ergänzt, siehe [`plan-processor.md`](plan-processor.md))
-Status: Schritte 0–4 umgesetzt (ohne SD-Karte), siehe [Abschnitt 10](#10-umsetzung-in-schritten)
+Status: Schritte 0–5 umgesetzt (SD-Karte mit geratenem Format seit 2026-10-22, ADR 0012 F), siehe [Abschnitt 10](#10-umsetzung-in-schritten)
 Basis: `datenspec` v0.3.0, JSON-Schemas in [`external/Thesis-Datenspec/schemas/`](../external/Thesis-Datenspec/schemas/) (Nachrichten tragen `v` = 2), Ingest nach [ADR 0003](adr/0003-ingest-elt.md)
 
 ## 1. Ziel
@@ -54,7 +54,7 @@ simulator/
 
 In der Haupt-`pyproject.toml`: `[tool.uv.workspace]`, `picosim = { workspace = true }` unter `[tool.uv.sources]`, `picosim` und `jsonschema` in der Gruppe `dev`, `simulator/tests` in `testpaths`.
 
-Noch nicht umgesetzt: die SD-Ausgabe (nach der Firmware). `faults.py` (Schritt 3) ist seit 2026-10-06 da.
+`faults.py` (Schritt 3) ist seit 2026-10-06 da, `sd.py` (`SdSink`, Schritt 5) seit 2026-10-22 mit geratenem Dateiformat (ADR 0012, F).
 
 ## 3. Modell eines simulierten Picos
 
@@ -128,7 +128,7 @@ Jeder Datensatz entsteht einmal als `dict` nach dem Schema (`picosim` baut ihn s
 |---|---|
 | `MemoryBus` | sammelt `(topic, payload_bytes, source, t_sim)`; für Unit-Tests ohne Broker und DB, z. B. als Eingabe für `processor` als reine Funktion über `raw_messages` (ADR 0003 A) |
 | `MqttBus` | paho-mqtt v2, MQTT 3.1.1, **ein eigener Client pro Pico** (`pico-<dev>`) und einer für den Laptop; QoS 1, persistente Session (abschaltbar mit `--clean-session`), Last Will `status: offline` (retained). Ausschalten schließt den Socket ohne DISCONNECT, damit der Broker den Last Will wirklich veröffentlicht. Bei einem Verbindungsabbruch hält paho die QoS-1-Nachrichten und sendet sie nach. |
-| `SdSink` | **zurückgestellt**, bis die Firmware das Dateiformat festlegt (Aufteilung pro Messreihe oder Boot, Typen auf der Karte, Dateiname). Bis dahin meldet `info.sd = null` und `tele.sd.state = DISCONNECTED`. |
+| `SdSink` | **(angepasst durch ADR 0012)** `sd.py`: mit `--sd-dir` bzw. `run_scenario(sd_dir=…)` schreibt jeder Pico seine Datensätze **vor** den MQTT-Störungen als JSONL, eine Datei je Boot `<dev>/boot_<NNNN>.jsonl` (Option `sd_split="run"`: Datensätze einer Messreihe in `run_<NNNN>.jsonl`). Das Format ist geraten, bis die Firmware es festlegt; `tele.sd.state` meldet dann `CONNECTED`, `info.sd` bleibt `null`. Eigene Störungen (§6) wirken auf die Datei; das Manifest beschreibt jede Datei mit erwartetem Ergebnis je Zeile und Import-Status. Nur temporäre Ordner, nie `data/` (ADR 0012, F1). |
 
 ## 5. Laptop-Seite
 
@@ -136,7 +136,7 @@ Jeder Datensatz entsteht einmal als `dict` nach dem Schema (`picosim` baut ihn s
 
 ## 6. Fehlerinjektion
 
-**Stand (2026-10-06):** alle Zeilen mit Weg MQTT oder beide sind umgesetzt (Schritt 3); Zeilen, die die SD-Karte brauchen, warten auf die Firmware. Retained-Neuzustellungen beim Reconnect des Ingestors erzeugt nicht der Simulator, sondern der Test (Ingestor neu starten); `Manifest.retained_last()` liefert, was der Broker dann erneut zustellt.
+**Stand (2026-10-22):** alle Zeilen sind umgesetzt; die SD-Zeilen seit Schritt 5 (`sd_power_loss`, `lost_end_then_sd`) mit geratenem Dateiformat. Retained-Neuzustellungen beim Reconnect des Ingestors erzeugt nicht der Simulator, sondern der Test (Ingestor neu starten); `Manifest.retained_last()` liefert, was der Broker dann erneut zustellt.
 
 Deklarativ pro Szenario, jede Störung landet mit dem erwarteten Ergebnis im Manifest.
 
@@ -149,9 +149,9 @@ Deklarativ pro Szenario, jede Störung landet mit dem erwarteten Ergebnis im Man
 | Broker-Ausfall mit Pufferung, Nachsenden in Reihenfolge oder vertauscht | MQTT | alle `ok`, `buf.fill` steigt, `mqtt.reconnects` zählt; kommt das Ende vor dem Start, füllt der Start den beendeten Platzhalter (`run_events` `finished → finished`) |
 | Verbindungsabbruch ohne Disconnect | MQTT | Last Will → `device_status = offline` |
 | gleicher Schlüssel, anderer Inhalt (doppelt vergebenes `seq`) | beide | `conflict` |
-| zweite, längere SD-Kopie derselben Messreihe | SD | überlappende Zeilen `duplicate`, Rest `ok` |
-| abgeschnittene letzte Zeile (Stromausfall) | SD | `error`/`json`, Import `incomplete` |
-| Nullbytes / ungültiges UTF-8 am Dateiende | SD | `decode_note` gesetzt |
+| zweite, längere SD-Kopie derselben Messreihe (`earlier_copy`) | SD | überlappende Zeilen `duplicate`, Rest `ok` |
+| abgeschnittene letzte Zeile (Stromausfall, `truncate_last_line`) | SD | `error`/`json`, Import `incomplete` |
+| Nullbytes / ungültiges UTF-8 am Dateiende (`nul_tail`, `garbage_line`) | SD | **(angepasst durch ADR 0012)** NUL-Block nach einem `\n`: Zeile wird übersprungen (nicht angelandet, `pipeline_sd_lines_skipped_total`); NUL-Block an der letzten Zeile bzw. ungültiges UTF-8: `decode_note` gesetzt, bei ungültigem UTF-8 außerdem `error`/`json` |
 | kaputtes JSON mitten in der Datei | beide | `error`/`json` |
 | gültiges JSON, Schema verletzt (z. B. `rh` = 55 statt 0,55) | beide | `error`/`schema` |
 | `dev` im Topic ≠ `dev` im Payload | MQTT | `error`/`mapping` |
@@ -202,7 +202,7 @@ Ein Hilfsmodul unter `tests/` (`assert_db_matches_manifest`) vergleicht Manifest
 
 ### 8.2 Fixtures für die Pipeline (`tests/fixtures/`)
 
-**Zurückgestellt mit der SD-Karte.** Für den MQTT-Weg schreibt `picosim run <szenario> --offline --dump datei.jsonl` schon jetzt alle Nachrichten mit Topic und Simulationszeit; daraus lassen sich `raw_messages`-Zeilen für Unit-Tests von `processor` bauen.
+Für den MQTT-Weg schreibt `picosim run <szenario> --offline --dump datei.jsonl` alle Nachrichten mit Topic und Simulationszeit; daraus lassen sich `raw_messages`-Zeilen für Unit-Tests von `processor` bauen. **(angepasst durch ADR 0012)** `picosim run <szenario> --offline --sd-dir <ordner>` schreibt die SD-Dateien samt Manifest; die Tests erzeugen sie in `tmp_path` statt aus eingecheckten Golden Files.
 
 Später: `picosim sd <szenario> --out tests/fixtures/sd/` erzeugt kleine Golden Files (wenige hundert Zeilen) samt Manifest. Sie werden eingecheckt und nur per Skript neu erzeugt; ein Test prüft, dass das Skript dieselben Bytes erzeugt. Damit kann der SD-Importer ohne Simulator-Lauf getestet werden.
 
@@ -244,13 +244,13 @@ Ein Test besteht dann im Kern aus `manifest = simulate("mqtt_outage")` und `asse
 | `mqtt_outage` | Puffer, Nachsenden in Reihenfolge und rückwärts (Ende vor Start), Last Will beim Abbruch, Verluste einzeln/Bereich/Rate, verlorener Start und verlorenes Ende | ✅ |
 | `duplicates_and_conflicts`, `garbage` | `duplicate`, `conflict`, `json`, `schema`, `mapping`, `ignored` | ✅ |
 | `mapping_rules` | Fälle aus dem `processor`-Plan: Start mit unbekannter Session, falsche ROM, Alarm auf fremdem Sub-Topic, Ende mit kleinerem `up`, zweites Ack, zweite `info`, `run` aus dem alten Boot, Notiz zu unbekanntem Pico (falscher `status` steht in `garbage`) | ✅ |
-| `lost_end_then_sd`, `sd_power_loss` | SD-Import, `incomplete` | nach der Firmware |
+| `lost_end_then_sd`, `sd_power_loss` | SD-Import: verlorener Start und verlorenes Ende nur auf der Karte; abgeschnittene Zeile, NUL-Block, kaputte Zeile, frühere Kopie, `incomplete` | ✅ 2026-10-22 (geratenes Format) |
 
 ## 9. Entscheidungen
 
 | # | Frage | Entscheidung (2026-10-02) |
 |---|---|---|
-| 1 | SD-Dateiformat | **zurückgestellt**: SD wird erst simuliert, wenn die Firmware fertig ist |
+| 1 | SD-Dateiformat | **zurückgestellt**: SD wird erst simuliert, wenn die Firmware fertig ist. **(angepasst durch ADR 0012, F)** Seit 2026-10-22 mit geratenem Format simuliert; nach der Firmware abgleichen |
 | 2 | Ablage | eigenes Paket `picosim` als uv-Workspace-Mitglied in `simulator/` |
 | 3 | JSON-Schema-Prüfung | ja, `jsonschema` in der Gruppe `dev` |
 | 4 | Szenario-Format | Python |
@@ -270,6 +270,7 @@ Ein Test besteht dann im Kern aus `manifest = simulate("mqtt_outage")` und `asse
 | 2 | MQTT mit eigenem Client pro Pico und Laptop, Last Will, Befehle (3.3), `laptop.py`, `picosim run` und `picosim listen` | ✅ |
 | 3 | `faults.py` für den MQTT-Weg (Umfang in §6), Szenarien `mqtt_outage`, `duplicates_and_conflicts`, `garbage`, `mapping_rules`; Manifest mit erwarteten Ergebnissen; Voraussetzung für `plan-processor.md` | ✅ 2026-10-06 |
 | 4 | pytest-Fixtures für DB und Pipeline-Dienste, `assert_db_matches_manifest` | ✅ 2026-10-11 (`tests/integration/manifest_check.py`, `services.py`, `test_processing_e2e.py`) |
+| 5 | `SdSink`, SD-Störungen, Manifest mit `sd_files`, `assert_sd_matches_manifest` (ADR 0012, F) | ✅ 2026-10-22 (`sd.py`, `simulator/tests/test_sim_sd.py`, `tests/integration/test_sd_e2e.py`) |
 | 5 | SD-Ausgabe, Golden Files, SD-Szenarien | nach der Firmware |
 
 ## 11. Bedienung

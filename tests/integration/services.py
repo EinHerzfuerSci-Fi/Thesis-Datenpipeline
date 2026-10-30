@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -61,10 +61,15 @@ Ingestor = Service
 
 
 def launch(
-    module: str, env: Mapping[str, str], log_path: Path, metrics_port: int
+    module: str,
+    env: Mapping[str, str],
+    log_path: Path,
+    metrics_port: int,
+    args: Sequence[str] = (),
 ) -> Service:
-    """``python -m <module>`` mit ``env`` (ergänzt um die Umgebung ohne DB-/MQTT-Variablen);
-    ``cwd`` ist der Ordner des Logs, damit kein ``.env`` des Repos gelesen wird."""
+    """``python -m <module> <args>`` mit ``env`` (ergänzt um die Umgebung ohne DB-/MQTT-
+    Variablen); ``cwd`` ist der Ordner des Logs, damit kein ``.env`` des Repos gelesen
+    wird."""
     full = {
         key: value
         for key, value in os.environ.items()
@@ -72,7 +77,7 @@ def launch(
     } | dict(env)
     with log_path.open("wb") as out:
         proc = subprocess.Popen(  # noqa: S603 (feste Argumente, Modul aus den Tests)
-            [sys.executable, "-m", module],
+            [sys.executable, "-m", module, *args],
             env=full,
             cwd=log_path.parent,
             stdout=out,

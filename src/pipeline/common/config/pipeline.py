@@ -76,6 +76,35 @@ PROCESSING_FATAL_RETRY_PAUSES_S = (1.0, 2.0, 4.0, 8.0, 16.0)
 # Länge von raw_processing.error; längere Meldungen werden gekürzt.
 PROCESSING_ERROR_MAX_LEN = 500
 
+# --- SD-Importer (docs/adr/0012-sd-importer.md, docs/plan-sd-import.md, 8) -------------
+
+# Überwachter Ordner und Archiv im Container; die Pfade müssen zu den Volumes des
+# Dienstes sd-importer in compose.yaml passen.
+SD_INBOX_DIR = "/data/sd_inbox"
+SD_ARCHIVE_DIR = "/data/archive"
+# Unterordner der Inbox für Dateien, deren Hash schon in imports steht (ADR 0012, C2).
+SD_KNOWN_DIR = "known"
+# Angenommen werden nur Dateien mit dieser Endung (D1); eine Datei, die gerade kopiert
+# wird, trägt die Endung SD_PARTIAL_SUFFIX und wird übergangen (B2).
+SD_SUFFIX = ".jsonl"
+SD_PARTIAL_SUFFIX = ".part"
+# Fertig kopiert: Größe und mtime so lange unverändert (B2).
+SD_STABLE_S = 10.0
+# Abstand der vollen Scans der Inbox, als Sicherheitsnetz neben den Ereignissen (B1).
+SD_POLL_S = 30.0
+# Blockgröße beim Lesen einer Datei.
+SD_READ_BLOCK_B = 1024 * 1024
+# Zeilen je COPY und Savepoint; ein abgelehnter Block wird halbiert (E1).
+SD_COPY_BLOCK = 1000
+# Hex-Zeichen des Hashes im Namen der Archivdatei (C3).
+SD_HASH_PREFIX_LEN = 12
+# Geordnetes Beenden: Docker schickt nach 10 s SIGKILL.
+SD_STOP_TIMEOUT_S = 8.0
+# Schema-, Rechte- oder Programmfehler: Pausen zwischen den Versuchen, danach Ende.
+SD_FATAL_RETRY_PAUSES_S = (1.0, 2.0, 4.0, 8.0, 16.0)
+# Die CLI versucht es bei nicht erreichbarer DB so oft, dann Exit 1 (plan-sd-import.md, 6).
+SD_CLI_DB_ATTEMPTS = 3
+
 # --- Befehle an die Picos (docs/adr/0011-befehls-bridge.md) ----------------------------
 
 # Feste Client-ID der Bridge; ohne persistente Session, sie liest nichts (D-1).

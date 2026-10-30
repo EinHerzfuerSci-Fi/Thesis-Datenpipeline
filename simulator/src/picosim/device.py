@@ -28,6 +28,7 @@ from picosim.faults import OK, Expect, FaultPlan, Outgoing
 from picosim.flash import Flash
 from picosim.manifest import BootTruth, Manifest, RunTruth
 from picosim.scheduler import Scheduler
+from picosim.sd import SdSink
 from picosim.sensors import (
     LED_IDS,
     LED_PEAK_NM,
@@ -184,8 +185,11 @@ class SimPico:
         bus: Bus,
         manifest: Manifest,
         flash: Flash | None = None,
+        sd: SdSink | None = None,
     ) -> None:
         self.index = index
+        self.sd = sd
+        """SD-Karte; ``None``, wenn das Szenario keine schreibt."""
         self.dev = device_id(seed, index)
         self.config = config
         self.name = config.name or f"pico-{index}"
@@ -533,8 +537,7 @@ class SimPico:
                 "pub_ok": stats.pub_ok if stats else 0,
                 "pub_fail": stats.pub_fail if stats else 0,
             },
-            # SD-Karte wird noch nicht simuliert; info.sd ist entsprechend null.
-            "sd": {"state": "DISCONNECTED"},
+            "sd": {"state": "CONNECTED" if self.sd is not None else "DISCONNECTED"},
             "buf": {"fill": len(self._buffer), "cap": self.config.buf_cap},
             "ntp": {"last_up": last.up, "last_corr": last.corr} if last else None,
         }
@@ -625,6 +628,9 @@ class SimPico:
         self.bus.generated.append(
             Sent(now, self.dev, topic, payload, retain, expect=expect)
         )
+        # Auf die Karte kommt der Datensatz vor den MQTT-Störungen (plan-simulator.md §4).
+        if self.sd is not None:
+            self.sd.write(self.dev, self.boot, run, payload, expect)
         outgoing, applied = self.faults.apply(
             record, Outgoing(topic, payload, retain, expect)
         )

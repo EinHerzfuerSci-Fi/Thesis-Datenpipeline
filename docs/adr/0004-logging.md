@@ -183,11 +183,16 @@ log.info("SD-Import abgeschlossen", extra={"status": "complete"})
 | `ingestor` | Session von anderer Instanz übernommen (DISCONNECT vom Server mit Code 142 oder, wie bei Mosquitto 2.1.2, ohne Code), Dienst beendet sich (**ADR 0006**) | CRITICAL | `reason` |
 | `ingestor` | Ereignis für `ingest_events` nicht schreibbar, verworfen (**ADR 0006**) | ERROR | `event` |
 | `ingestor` | Schema-, Rechte- oder Programmfehler beim Schreiben; nach 5 Versuchen Ende (**ADR 0006**) | ERROR, zuletzt CRITICAL | |
-| `sd-importer` | Datei erkannt | INFO | Dateiname |
-| `sd-importer` | Datei angelandet | INFO | `import_id`, `lines_total` |
-| `sd-importer` | Datei nicht lesbar → `failed` | ERROR | `import_id`, `error` |
-| `sd-importer` | Archivieren gescheitert | ERROR | |
-| `sd-importer` | Datei noch nicht fertig kopiert, später erneut | DEBUG | |
+| `sd-importer` | Datei erkannt | INFO | `file_name` |
+| `sd-importer` | Datei angelandet | INFO | `import_id`, `lines_total`, `lines_skipped`, `decode_notes`, `fallbacks` |
+| `sd-importer` | Datei bekannt, nach `known/` verschoben (**ADR 0012**) | INFO | `file_name`, `import_id` der früheren Zeile |
+| `sd-importer` | Datei leer → `failed` (**angepasst durch ADR 0012**, vorher „nicht lesbar“) | ERROR | `import_id`, `error` |
+| `sd-importer` | Datei nicht lesbar, bleibt liegen (**ADR 0012**) | ERROR, einmal je Datei und Prozesslauf | `file_name`, `reason` |
+| `sd-importer` | andere Datei in der Inbox, bleibt liegen (**ADR 0012**) | WARNING, einmal je Datei und Prozesslauf | `file_name` |
+| `sd-importer` | Archivieren gescheitert | ERROR, einmal je Datei und Prozesslauf | `file_name`, `reason` |
+| `sd-importer` | Ersatzzeile gespeichert bzw. abgelehnt (**ADR 0012**) | ERROR mit Stacktrace bzw. CRITICAL | `import_id`, `line_no` |
+| `sd-importer` | Schema-, Rechte- oder Programmfehler; nach 5 Versuchen Ende (**ADR 0012**) | ERROR, zuletzt CRITICAL | `file_name`, `attempt` |
+| `sd-importer` | Datei noch nicht fertig kopiert, später erneut | DEBUG | `file_name` |
 | `processor` | SD-Import abgeschlossen | INFO | `import_id`, `status` |
 | `processor` | unerwartete Ausnahme in einer Nachricht (A2) | ERROR | `raw_id` … |
 | `processor` | Trigger-Fehler, Verarbeitung hält an ([ADR 0003, B5](0003-ingest-elt.md#b5-bezug-auf-raw_messages-trigger--prüf-views)) | CRITICAL | `raw_id` |
@@ -201,7 +206,7 @@ log.info("SD-Import abgeschlossen", extra={"status": "complete"})
 | Teilfrage | Gewählt | Verworfen |
 |---|---|---|
 | `session_present = false` | WARNING: Der Dienst kann nichts tun, die Auswertung erkennt den Fall über `ingest_events` | ERROR |
-| SD-Datei nicht lesbar | ERROR: Ein Mensch muss die Datei prüfen, ein neuer Versuch ist wegen `file_hash UNIQUE` nicht automatisch möglich | WARNING (Datenproblem wie A1) |
+| SD-Datei nicht lesbar | ERROR: Ein Mensch muss die Datei prüfen, ein neuer Versuch ist wegen `file_hash UNIQUE` nicht automatisch möglich. **(angepasst durch ADR 0012)** Eine unlesbare Datei hat keinen Hash, bleibt liegen und wird im nächsten Scan erneut versucht; `failed` gibt es nur noch für „Datei leer“ | WARNING (Datenproblem wie A1) |
 | Abbruch von `migrate` | CRITICAL, passend zu D1; erwartete und unerwartete Fehler bekommen dasselbe Level | ERROR (bisheriger Code) |
 
 ### D3. Wiederholungen

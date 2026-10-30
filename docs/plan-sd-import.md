@@ -1,7 +1,7 @@
 # Plan: SD-Importer (`sd-importer`)
 
 Stand: 2026-10-20
-Status: Entwurf; Entscheidungen in [ADR 0012](adr/0012-sd-importer.md), noch nichts umgesetzt
+Status: umgesetzt (2026-10-22), Abweichungen in [Abschnitt 16](#16-umsetzung-2026-10-22); Entscheidungen in [ADR 0012](adr/0012-sd-importer.md)
 Basis: [ADR 0002](adr/0002-rohdaten-db-spalten.md) (`imports`, `raw_messages`), [ADR 0003](adr/0003-ingest-elt.md) D, [ADR 0004](adr/0004-logging.md) (D2, D3), [ADR 0005](adr/0005-metriken.md) B3, [ADR 0006](adr/0006-mqtt-ingest.md) (gemeinsame Bausteine), [ADR 0009](adr/0009-processor.md) D, [`plan-mqtt-ingest.md`](plan-mqtt-ingest.md) (2.3, 4.2, 4.5), [`plan-simulator.md`](plan-simulator.md) (`SdSink`, §6)
 
 ## 1. Ziel
@@ -275,14 +275,14 @@ Jeder Schritt endet mit grünen Tests und `uv run tools/dev.py check`.
 
 | Schritt | Inhalt | Prüfung |
 |---|---|---|
-| 1 | Konstanten, `lines.py`, `files.py`, `archive.py` | `test_sd_lines`, `test_sd_files`, `test_sd_archive` |
-| 2 | `land.py`, `core.py` | `test_sd_land`; Integration: Rechte, Anlanden, Leer, Bekannt, Absturz |
-| 3 | `cli.py`, `__main__.py`, `tools/dev.py sd-import` | `test_sd_cli`; Hand: Ordner mit Fixture-Dateien über `dev.py` importieren |
-| 4 | `inbox.py`, `service.py`, `metrics.py`, Logging | `test_sd_inbox`; Integration: Inbox, Polling, Gleichzeitig, DB-Ausfall, Stopp |
-| 5 | `compose.yaml`, `prometheus.yml`, Dashboard | Dienst `healthy`, Metriken im Endpunkt, Panels geladen |
-| 6 | `SdSink` in `picosim`, SD-Störungen, Manifest | Tests des Simulators; Integration: Abschluss |
-| 7 | Doku: ADR 0012 auf „umgesetzt“, Markierungen aus 14 nachziehen, README (Import starten) | Review |
-| 8 | Messung: 24-h-Datei (`soak` mit `--pace instant` → `SdSink`), Dauer Importer und `processor`, Transaktionsdauer (5.3) | Ergebnisse in ADR 0012 |
+| 1 | Konstanten, `lines.py`, `files.py`, `archive.py` | `test_sd_lines`, `test_sd_files`, `test_sd_archive` ✅ |
+| 2 | `land.py`, `core.py` | `test_sd_land`; Integration: Rechte, Anlanden, Leer, Bekannt, Absturz (`test_sd_import.py`) ✅ |
+| 3 | `cli.py`, `__main__.py`, `tools/dev.py sd-import` | `test_sd_cli` ✅; Hand über `dev.py`: offen (schreibt in die echte DB) |
+| 4 | `inbox.py`, `service.py`, `metrics.py`, Logging | `test_sd_inbox`; Integration: Inbox, Polling, Gleichzeitig, DB-Ausfall, Stopp (`test_sd_service.py`) ✅ |
+| 5 | `compose.yaml`, `prometheus.yml`, Dashboard | Dienst `healthy`, Metriken im Endpunkt, Scrape-Ziel `up` ✅; Panels: vier Stat-Panels ergänzt |
+| 6 | `SdSink` in `picosim`, SD-Störungen, Manifest | `simulator/tests/test_sim_sd.py`; Integration: Abschluss (`test_sd_e2e.py`) ✅ |
+| 7 | Doku: ADR 0012 auf „umgesetzt“, Markierungen aus 14 nachziehen, README (Import starten) | ✅ |
+| 8 | Messung: 24-h-Datei (eigenes Szenario in `benchmarks/sd_import/measure.py`, 1 Pico, 1 Hz, 24 h → `SdSink`), Dauer Importer und `processor`, Transaktionsdauer (5.3) | ✅ Ergebnisse in ADR 0012 („Messung“): Import 2,6 s, Transaktion 2,5 s, `processor` 35 s |
 
 ## 13. Annahmen, die vor dem Betrieb geprüft werden
 
@@ -311,3 +311,18 @@ Siehe ADR 0012, Offene Punkte. Für diesen Plan zusätzlich:
 
 - CLI bei DB-Ausfall: 3 Versuche oder sofort Exit 1 (Vorschlag in 6)?
 - Leere Unterordner in der Inbox nach dem Import löschen?
+
+## 16. Umsetzung (2026-10-22)
+
+Abweichungen vom Entwurf und Befunde:
+
+- **Advisory-Sperre je Hash** (gegen ADR 0012, E2 „kein Advisory-Lock“): Der Test „Gleichzeitig“ fand einen Deadlock zwischen dem wartenden `INSERT` in `imports` und dem `COPY`, das beim Anlegen eines neuen Chunks von `raw_messages` eine Sperre auf `imports` braucht. `land_file` nimmt deshalb vor dem `INSERT` `pg_advisory_xact_lock(<16 Hex-Zeichen des Hashes>)`; Begründung in ADR 0012, E2.
+- `import_file(conn, path, *, archive_root)` nimmt eine Verbindung statt einer Fabrik (3.1): Dienst und CLI verwalten Verbindung und Neuverbinden selbst, der Kern bleibt frei davon.
+- `serve` hat Optionen `--inbox`, `--archive`, `--events/--no-events`, `--stable-s`, `--poll-s` mit den Konstanten aus 8 als Standard; `compose.yaml` ruft `serve` ohne Optionen. Die Integrationstests brauchen kurze Fristen und den Polling-Modus ohne Observer.
+- CLI (4.3): eine direkt genannte Datei wird genommen, wie sie ist; der Filter aus D1 gilt für Ordner. Bei nicht erreichbarer DB 3 Versuche (offene Frage aus 15, so umgesetzt); Schema-, Rechte-, Programmfehler beenden den Lauf sofort mit Exit 1, die übrigen Dateien bleiben unversucht. Leere Unterordner der Inbox bleiben (15).
+- Logging der CLI auf stderr über `setup_logging(sys.stderr)`.
+- Beim Stopp während eines Imports wartet ein Wächter-Thread `SD_STOP_TIMEOUT_S` und bricht dann die laufende Abfrage ab (`cancel_safe`), wie beim `processor`; der Abbruch ist ein vorübergehender Fehler, die Datei bleibt in der Inbox, die Archivdatei wird beim nächsten Versuch wiederverwendet.
+- `Stability` prüft ohne Abkürzung über das Alter der mtime: Finder und `cp -p` übernehmen die mtime von der Karte, eine halb kopierte Datei sähe damit alt aus.
+- `SdSink` (11.1): eine Datei je Boot unter `<dev>/boot_<NNNN>.jsonl` (mit `sd_split="run"` zusätzlich `run_<NNNN>.jsonl`), Störungen `truncate_last_line`, `nul_tail` (nach oder ohne `\n`), `garbage_line`, `earlier_copy` (frühere, kürzere Kopie unter `earlier/`), gebunden an die Datei, die der Pico beim Aufruf schreibt. Manifest: `sd_files` mit erwartetem Ergebnis je Zeile, `lines_total`, übersprungenen Zeilen und Import-Status; `tests/integration/manifest_check.py` prüft es (`assert_sd_matches_manifest`; eine Zeile, deren Datensatz schon per MQTT ankam, muss `duplicate` sein). Szenarien `lost_end_then_sd`, `sd_power_loss`.
+- Dashboard: vier Stat-Panels unter den vorhandenen SD-Panels (übersprungene Leerzeilen, Ersatzzeilen, `decode_note`, Importe je Status im Zeitraum).
+- Offen: Handprüfung über `tools/dev.py sd-import` und mit einer Datei in `data/sd_inbox/` gegen den laufenden Stack (schreibt in die echte DB; Annahmen aus 13 zu watchdog über den Bind-Mount und Rechten des Containers damit noch ungeprüft).

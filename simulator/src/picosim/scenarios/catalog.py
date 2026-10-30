@@ -256,3 +256,40 @@ def mapping_rules(w: World) -> None:
     w.at(45, lambda: w.laptop.start(pico.dev, dur=40))
     w.at(55, reboot_with_stale_run)
     w.at(70, lambda: w.laptop.annotate("Notiz zu fremdem Pico", dev=UNKNOWN_DEV))
+
+
+# SD-Karte (ADR 0012, F; plan-simulator.md §6, Zeilen mit Weg SD). Ohne sd_dir laufen die
+# Szenarien nur über MQTT; die SD-Störungen greifen dann nicht.
+
+
+@scenario("lost_end_then_sd", duration_s=80)
+def lost_end_then_sd(w: World) -> None:
+    """Start der ersten und Ende der zweiten Messreihe gehen per MQTT verloren, liegen aber
+    auf der SD-Karte: Platzhalter bzw. overdue, nach dem SD-Import vollständig."""
+    pico = w.picos[0]
+    pico.faults.drop("run", ev="start", run=0).drop("run", ev="end", run=1)
+    w.at(5, lambda: w.laptop.start(pico.dev, dur=20))
+    w.at(35, lambda: w.laptop.start(pico.dev, dur=20))
+
+
+@scenario("sd_power_loss", duration_s=90, devices=2)
+def sd_power_loss(w: World) -> None:
+    """Stromausfall beim Schreiben: abgeschnittene letzte Zeile und NUL-Block (Pico 0, nach
+    einem Neustart mitten in der Messreihe); eine frühere, kürzere Kopie der Karte und
+    eine Zeile mit ungültigem UTF-8 (Pico 1)."""
+    first, second = w.picos
+    w.at(5, lambda: w.laptop.start(first.dev, dur=40))
+    w.at(25, lambda: first.reboot(delay_s=3.0, reset_cause="PWRON"))
+    w.at(40, lambda: w.laptop.start(first.dev, dur=20))
+    w.at(5, lambda: w.laptop.start(second.dev, dur=30))
+    if w.sd is not None:
+        sd = w.sd
+        # Boot 0 von Pico 0: Strom weg mitten im Schreiben, Sektor danach genullt.
+        w.at(24, lambda: sd.truncate_last_line(first.dev))
+        w.at(24, lambda: sd.nul_tail(first.dev, after_newline=True))
+        # Pico 1: Karte früh einmal kopiert (erste 30 Zeilen), dazu eine kaputte Zeile
+        # mitten in der Datei (am Ende hieße sie „abgeschnitten“, Import incomplete).
+        w.at(88, lambda: sd.earlier_copy(second.dev, 30))
+        w.at(20, lambda: sd.garbage_line(second.dev))
+        # Boot 1 von Pico 0: NUL-Block ohne Zeilenumbruch, hängt an der letzten Zeile.
+        w.at(88, lambda: sd.nul_tail(first.dev, size=16, after_newline=False))

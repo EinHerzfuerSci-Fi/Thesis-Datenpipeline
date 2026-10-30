@@ -427,7 +427,7 @@ Der gesamte Stack läuft mit Docker Compose:
 | `down` | alle Container stoppen und entfernen, Volumes bleiben |
 | `reset-raw-db` | `db-raw` samt Volume löschen, neu starten, migrieren; mit Rückfrage (`--yes` ohne) |
 | `rebuild-raw` | Neuaufbau (**ADR 0009**): `processor` stoppen, alle seine Tabellen als `migrator` leeren (`raw_messages` bleibt), `processor` starten; mit Rückfrage (`--yes` ohne) |
-| `sd-import` | **(ADR 0012, noch nicht umgesetzt)** SD-Dateien oder Ordner importieren: bindet die Pfade nur lesend ein und startet den Importer im Container; eine Zeile je Datei (`landed`, `known`, `failed`), Exit 1 bei Fehlern |
+| `sd-import` | **(ADR 0012)** SD-Dateien oder Ordner importieren: bindet die Pfade nur lesend unter `/import/<n>` ein und startet den Importer im Container (`sd-importer`, Rolle `ingestor`); eine Zeile je Datei (`landed`, `known`, `failed`, `error`), Exit 1, wenn eine Datei nicht `landed` oder `known` ist; braucht eine laufende Rohdaten-DB (`up`) |
 | `check` | `ruff check`, `ruff format --check`, `ty check`, `pytest` |
 | `backup`, `restore` | Platzhalter, noch nicht umgesetzt; die Datensicherung läuft über borgmatic ([ADR 0008](adr/0008-backup.md)), ob die Befehle dafür gebraucht werden, ist offen |
 

@@ -66,6 +66,10 @@ def run(
     clean_session: CleanSession = False,
     manifest: Annotated[Path | None, typer.Option(help="Manifest als JSON")] = None,
     dump: Annotated[Path | None, typer.Option(help="Alle Nachrichten als JSONL")] = None,
+    sd_dir: Annotated[
+        Path | None,
+        typer.Option(help="SD-Dateien der Picos hierhin schreiben (nie nach data/)"),
+    ] = None,
 ) -> None:
     """Szenario ausführen, gegen den Broker oder mit --offline im Prozess."""
     scn = SCENARIOS.get(scenario)
@@ -77,11 +81,19 @@ def run(
     )
     try:
         result = run_scenario(
-            scn, seed=seed, pace=pace, speed=speed, mqtt=mqtt, state_dir=state_dir
+            scn,
+            seed=seed,
+            pace=pace,
+            speed=speed,
+            mqtt=mqtt,
+            state_dir=state_dir,
+            sd_dir=sd_dir,
         )
     except (ConnectionError, OSError, RuntimeError) as exc:
         _fail(exc)
     _write_outputs(result, manifest, dump)
+    if sd_dir is not None:
+        log.info("SD-Dateien: %d unter %s", len(result.sd_files), sd_dir)
     log.info(
         "fertig: %s", ", ".join(f"{k} {n}" for k, n in sorted(result.counts().items()))
     )

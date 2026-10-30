@@ -81,7 +81,7 @@ uv run tools/dev.py up
 
 `up` startet Datenbanken, Broker, Zeitserver, Grafana und Prometheus, wendet die
 Migrationen an (Service `migrate`) und startet dann die Pipeline-Dienste Ingestor,
-processor und Befehls-Bridge (Profil `pipeline`). Es wartet, bis jeder Dienst gesund ist:
+SD-Importer, processor und Befehls-Bridge (Profil `pipeline`). Es wartet, bis jeder Dienst gesund ist:
 Bei den Pipeline-Diensten heißt das, der Metrik-Endpunkt antwortet; ob DB und Broker
 erreichbar sind, zeigen die Alarme in Grafana. `uv run tools/dev.py up --infra` startet
 nur die Infrastruktur, um einen Dienst aus der Entwicklungsumgebung dagegen laufen zu
@@ -169,6 +169,34 @@ processor, leert alle seine Tabellen (die Originale in `raw_messages` bleiben) u
 ihn wieder. Bis er fertig ist (Log „Neuaufbau verarbeitet“), zeigt Grafana keine neuen
 Daten; die Verzugs-Alarme schweigen so lange.
 
+### SD-Importer
+
+Bringt JSONL-Dateien von der SD-Karte eines Pico unverändert in die Rohdaten-DB
+([ADR 0012](docs/adr/0012-sd-importer.md)). Zwei Wege, derselbe Kern:
+
+- **Inbox:** Der Dienst `sd-importer` (läuft nach `up`) überwacht `data/sd_inbox/`.
+  Dateien oder ganze Ordner dorthin kopieren; genommen wird rekursiv jede `*.jsonl`
+  (keine versteckten Dateien, kein `*.part`), sobald sie 10 s lang unverändert ist.
+  Nach dem Import ist die Datei aus der Inbox gelöscht, das Original liegt
+  schreibgeschützt unter `data/archive/<Datum>/<Hash-Präfix>_<Name>`. Eine schon
+  importierte Datei (gleicher Hash) wandert nach `data/sd_inbox/known/`; den Ordner von
+  Hand leeren. Andere Dateien bleiben liegen (WARNING im Log).
+- **Direkt:** Dateien oder Ordner (z. B. die eingesteckte Karte) importieren, ohne sie zu
+  kopieren; die Pfade werden nur lesend in den Container eingebunden, die Karte bleibt
+  unverändert:
+
+  ```bash
+  uv run tools/dev.py sd-import /Volumes/PICO
+  ```
+
+  Eine Zeile je Datei (`landed`, `known`, `failed`, `error`), Exit 1, wenn eine Datei
+  nicht `landed` oder `known` ist.
+
+Den Abschluss (`imports.status` `complete`/`incomplete`) setzt der processor, sobald alle
+Zeilen der Datei verarbeitet sind. Metriken und Panels: Dashboard „Pipeline-Gesundheit“,
+Abschnitt „SD-Import“. Testdateien erzeugt der Simulator, nur in temporäre Ordner:
+`uv run picosim run sd_power_loss --offline --sd-dir /tmp/sd`.
+
 ### Broker: Anmeldung und neue Picos
 
 Ein neuer Pico braucht einen Benutzer am Broker:
@@ -222,6 +250,7 @@ Zugeklappt schläft ein MacBook ohne externen Bildschirm trotzdem.
 | `uv run tools/dev.py down` | alles stoppen, Daten (Volumes) bleiben |
 | `uv run tools/dev.py reset-raw-db` | Rohdaten-DB **mit allen Daten löschen**, neu anlegen und migrieren (mit Rückfrage) |
 | `uv run tools/dev.py rebuild-raw` | Tabellen des processor leeren und aus `raw_messages` neu aufbauen (mit Rückfrage) |
+| `uv run tools/dev.py sd-import <pfad>…` | SD-Dateien oder Ordner direkt importieren (nur lesend eingebunden), eine Zeile je Datei |
 | `uv run tools/dev.py check` | Lint, Format, Typen und Unit-Tests |
 | `uv run tools/dev.py backup` / `restore` | noch nicht umgesetzt |
 
