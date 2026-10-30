@@ -114,6 +114,19 @@ DEFAULT_PROFILES: dict[str, Profile] = {
     "afterglow": Profile(
         capture=Capture(steps=(dark(), Step("blue"), gated("blue"), gated("vis")))
     ),
+    # Spec 1.0.0: ein dark je Einstellung, hier vor nir und vor blue/vis.
+    "scatter_split": Profile(
+        sample_interval_ms=5000,
+        capture=Capture(
+            steps=(
+                dark(gap_ms=100),
+                Step("nir", on_ms=110),
+                dark(),
+                Step("blue"),
+                Step("vis"),
+            )
+        ),
+    ),
 }
 
 

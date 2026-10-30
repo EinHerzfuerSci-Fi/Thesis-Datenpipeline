@@ -154,18 +154,16 @@ def test_checks_lassen_gueltige_zeilen_zu(raw_db):
         (("nir", 20, 5, 0, 0), "run_captures_timing"),
         (("blue", 20, 0, 10, 0), "run_captures_timing"),
         (("blue", 20, 100, 10, 50), "run_captures_timing"),
-        (("dark", 20, 0, 0, 0), "run_captures_one_dark"),
     ],
     ids=[
         "dark_mit_led",
         "lit_ohne_on",
         "gated_ohne_puls",
         "gated_mit_on",
-        "zweimal_dark",
     ],
 )
 def test_run_captures_regeln(raw_db, step, error):
-    """Timing-Regeln von CaptureStep (Spec 0.6.0) und genau ein dark je Messreihe."""
+    """Timing-Regeln von CaptureStep (Spec 0.6.0); mehrere dark sind erlaubt (1.0.0)."""
     insert = (
         "INSERT INTO run_captures (device_id, run_id, capture_idx, ill, gap_ms,"
         " settle_ms, delay_ms, on_ms) VALUES (%s, 0, %s, %s, %s, %s, %s, %s)"
@@ -183,6 +181,7 @@ def test_run_captures_regeln(raw_db, step, error):
             (DEV, TS),
         )
         conn.execute(insert, (DEV, 0, "dark", 50, 0, 0, 0))
+        conn.execute(insert, (DEV, 2, "dark", 20, 0, 0, 0))
         conn.commit()
         with pytest.raises(psycopg.errors.IntegrityError) as caught:
             conn.execute(insert, (DEV, 1, *step))

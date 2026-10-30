@@ -156,6 +156,22 @@ def test_gated_capture(offline: Offline) -> None:
         assert glow["raw"]["f7"] > glow["raw"]["f3"]
 
 
+def test_scatter_split(offline: Offline) -> None:
+    manifest = offline("scatter_split")
+    (start,) = [r for r in _by_kind(manifest, "run") if r["ev"] == "start"]
+    ills = [s["ill"] for s in start["cfg"]["capture"]["captures"]]
+    assert ills == ["dark", "nir", "dark", "blue", "vis"]
+    data = _by_kind(manifest, "data")
+    assert data
+    for d in data:
+        captures = d["m"]["tcs3448"]
+        assert [c["ill"] for c in captures] == ills
+        for c in captures:
+            if c["ill"] == "dark":
+                assert not c["gated"]
+                assert not any(c["led"].values())
+
+
 def test_ts_null_until_first_sync(offline: Offline) -> None:
     manifest = offline("unsynced_start")
     (device,) = manifest.devices.values()

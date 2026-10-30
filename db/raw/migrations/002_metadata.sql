@@ -187,9 +187,6 @@ CREATE TABLE run_captures (
     )
 );
 
-CREATE UNIQUE INDEX run_captures_one_dark ON run_captures (device_id, run_id)
-    WHERE ill = 'dark';
-
 CREATE TABLE run_notes (
     device_id device_id_t NOT NULL,
     run_id integer NOT NULL CHECK (run_id >= 0),

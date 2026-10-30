@@ -59,7 +59,7 @@ flowchart LR
 
 ## 3. Datenmodell der Nachrichten
 
-Die verbindliche Definition sind die Pydantic-Modelle im Paket `datenspec` aus dem Schema-Repo, eingebunden als Submodul `external/Thesis-Datenspec` (Pfadquelle in `pyproject.toml`; der Stand ist der Commit des Submoduls, derzeit v0.6.0). Die daraus erzeugten JSON-Schemas liegen dort unter [`schemas/`](../external/Thesis-Datenspec/schemas/). Die Nachrichten tragen Schema-Version `v` = 3 (seit v0.6.0; v0.3.0 bis v0.5.0 hatten `v2` direkt geändert, weil es noch keine Daten gab). `data` und `run`-Start verlangen `v` = 3, alle anderen Typen nehmen 2 und 3. Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
+Die verbindliche Definition sind die Pydantic-Modelle im Paket `datenspec` aus dem Schema-Repo, eingebunden als Submodul `external/Thesis-Datenspec` (Pfadquelle in `pyproject.toml`; der Stand ist der Commit des Submoduls, derzeit v1.0.0). Die daraus erzeugten JSON-Schemas liegen dort unter [`schemas/`](../external/Thesis-Datenspec/schemas/). Die Nachrichten tragen Schema-Version `v` = 3 (seit v0.6.0; v0.3.0 bis v0.5.0 hatten `v2` direkt geändert, weil es noch keine Daten gab). `data` und `run`-Start verlangen `v` = 3, alle anderen Typen nehmen 2 und 3. Hier nur der Aufbau. Die Zuordnung der Felder zu DB-Spalten steht in [ADR 0002](adr/0002-rohdaten-db-spalten.md).
 
 ### Header jedes Pico-Datensatzes
 
@@ -105,7 +105,7 @@ Einen eigenen Sync-Typ gibt es nicht; die letzte Synchronisation steht in `tele.
 
 `seq` zählt **pro Typ**, damit sich Verluste je Typ direkt erkennen lassen und Typen mit nur einem Übertragungsweg keine Scheinlücken erzeugen. Messwerte gibt es nur in Messreihen und zählen daher pro Messreihe ab 0, alle anderen Typen pro Boot. Unique-Key laut Schema: `(dev, run, seq)` für `data`, `(dev, boot, k, seq)` sonst. `run_end.n_data` nennt die Anzahl der `data`-Datensätze; ihre `seq` laufen von 0 bis `n_data − 1`. Ein Neustart beendet eine laufende Messreihe.
 
-Ändert sich das Format brechend, entsteht eine neue Schema-Version. Die Änderungen `v1` → `v2` stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2). Die Änderungen zu `v3` stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#schemaänderungen-in-datenspec-v060-schema-v3). Mit `v1` wurden nie Daten erzeugt; die `v2`-Daten von Firmware 1.0.0 wurden mit dem Wechsel auf `v3` bewusst ein letztes Mal verworfen (Roh-DB neu, 2026-10-30), `v2`-`data` und -`run`-Starts lehnt der Parser ab. Ab `v3` muss er jede Version lesen können, in der Daten vorliegen, damit ältere SD-Karten importierbar bleiben; Migrationen nur noch vorwärts.
+Ändert sich das Format brechend, entsteht eine neue Schema-Version. Die Änderungen `v1` → `v2` stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#schemaänderungen-v1--v2). Die Änderungen zu `v3` stehen in [ADR 0002](adr/0002-rohdaten-db-spalten.md#schemaänderungen-in-datenspec-v060-schema-v3). Mit `v1` wurden nie Daten erzeugt; die `v2`-Daten von Firmware 1.0.0 wurden mit dem Wechsel auf `v3` bewusst verworfen und die Roh-DB mit `datenspec` 1.0.0 ein letztes Mal neu angelegt (2026-10-30); `v2`-`data` und -`run`-Starts lehnt der Parser ab. Ab `v3` muss er jede Version lesen können, in der Daten vorliegen, damit ältere SD-Karten importierbar bleiben; Migrationen nur noch vorwärts.
 
 ## 4. Komponenten
 

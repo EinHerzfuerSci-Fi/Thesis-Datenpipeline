@@ -3,7 +3,7 @@
 Stand: 2026-10-02
 Status: angenommen
 
-Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen der Rohdaten-DB fest. Grundlage ist das Nachrichtenschema `v3` (`datenspec` v0.6.0, JSON-Schemas im Submodul [`external/Thesis-Datenspec/schemas/`](../../external/Thesis-Datenspec/schemas/)). Die Änderungen gegenüber `v1`, die für diese Entscheidungen nötig waren, stehen im Abschnitt [Schemaänderungen v1 → v2](#schemaänderungen-v1--v2).
+Baut auf [ADR 0001](0001-rohdaten-db.md) auf und legt die Spalten aller Tabellen der Rohdaten-DB fest. Grundlage ist das Nachrichtenschema `v3` (`datenspec` v1.0.0, JSON-Schemas im Submodul [`external/Thesis-Datenspec/schemas/`](../../external/Thesis-Datenspec/schemas/)). Die Änderungen gegenüber `v1`, die für diese Entscheidungen nötig waren, stehen im Abschnitt [Schemaänderungen v1 → v2](#schemaänderungen-v1--v2).
 
 **(angepasst durch ADR 0003)** Der Ingest ist ELT ([ADR 0003](0003-ingest-elt.md)): Die Ingest-Dienste (MQTT-Ingest, SD-Importer) schreiben nur `raw_messages` und `imports`; alle übrigen Tabellen schreibt `processor`. Wo dieses Dokument vom „Ingestor“ spricht, ist für alles außer dem Anlanden `processor` gemeint.
 
@@ -413,7 +413,7 @@ Fängt Fehler in `processor` ab (**angepasst durch ADR 0003**); eine Zustandsän
 | `gap_ms`, `settle_ms`, `delay_ms`, `on_ms` | `integer`, `CHECK (>= 0)` | Phasen in Zeitfolge: alle LEDs aus, LED an, LED aus, LED an ab Start der Integration |
 | `gated` | `boolean`, generiert `delay_ms > 0` | wie `CaptureStep.gated`; erleichtert den Join mit `tcs_captures.gated` |
 
-PK `(device_id, run_id, capture_idx)`. `CHECK run_captures_timing` bildet die Regeln von `CaptureStep` ab (`dark`: `settle_ms`, `delay_ms`, `on_ms` = 0; gated: `settle_ms > 0`, `on_ms = 0`; sonst `on_ms > 0`); der Unique-Index `run_captures_one_dark` lässt höchstens ein `dark` je Messreihe zu. „Genau ein `dark`“ und „mindestens ein Schritt“ prüft nur die Spec beim Parsen; ein `CHECK` in `runs` kann keine Zeilen einer anderen Tabelle sehen.
+PK `(device_id, run_id, capture_idx)`. `CHECK run_captures_timing` bildet die Regeln von `CaptureStep` ab (`dark`: `settle_ms`, `delay_ms`, `on_ms` = 0; gated: `settle_ms > 0`, `on_ms = 0`; sonst `on_ms > 0`). Seit v1.0.0 darf eine Messreihe mehrere `dark` haben (ein Dunkelwert je Gain/Integration); welches `dark` zu einer beleuchteten Aufnahme gehört, ist das letzte davor (kleinere `capture_idx`) und wird nicht gespeichert. „Mindestens ein `dark`“ und „mindestens ein Schritt“ prüft nur die Spec beim Parsen; ein `CHECK` in `runs` kann keine Zeilen einer anderen Tabelle sehen.
 
 | Variante | Tradeoff |
 |---|---|
@@ -673,13 +673,25 @@ Streng aufsteigend und „mindestens zwei Stufen“ prüft nur die Spec beim Par
 
 Timing je Aufnahme, Dunkelpausen und gated Aufnahmen (Integration im Dunkeln nach dem Puls, für Nachleuchten wie verzögerte Chlorophyll-Fluoreszenz). Firmware 1.0.0 hat schon `v2` geschrieben, daher steigt `v` auf 3. `data` und `run`-Start verlangen `v` = 3; alle anderen Typen (auch `run`-Ende) nehmen `v` 2 und 3. `v2`-`data` und -`run`-Starts lehnt die Pipeline ab (`error`/`schema`); lesbar wären sie nur mit `datenspec` 0.5.5.
 
-Die Roh-DB wurde dafür ein letztes Mal geleert und die Migrationen `002`, `003` und `006` direkt angepasst (2026-10-30). Ab jetzt gibt es echte Daten: Schemaänderungen nur noch als neue Vorwärts-Migration.
+Die Roh-DB wurde dafür geleert und die Migrationen `002`, `003` und `006` direkt angepasst (2026-10-30).
 
 | # | Änderung | DB |
 |---|---|---|
 | 1 | `run` Start und Profildatei: `cfg.capture.sequence`, `settle_ms`, `on_ms` entfallen; neu `cfg.capture.captures`, je Schritt `ill`, `gap_ms`, `settle_ms`, `delay_ms`, `on_ms` | `runs.capture_sequence`, `capture_settle_ms`, `capture_on_ms` entfallen (auch in `runs_start_complete` und den Rechten); neue Tabelle [`run_captures`](#run_captures) |
 | 2 | `data`: Pflichtfeld `m.tcs3448[].gated`; die Aufnahmen folgen der Reihenfolge von `cfg.capture.captures` | `tcs_captures.gated`, `CHECK tcs_captures_dark_not_gated` |
 | 3 | `v` = 3 in jedem Datensatz der Firmware; Befehle der Pipeline (`cmd`) gehen mit `v` = 3 raus (`datenspec.SCHEMA_VERSION`) | `raw_processing.schema_version` zeigt 3 |
+
+## Schemaänderungen in `datenspec` v1.0.0 (Schema `v3`, direkt geändert)
+
+Mehrere Dunkelaufnahmen je Zyklus: Ein Dunkelwert passt nur zu Gain und Integration der Aufnahme, der er dient, z. B. `nir` lang und `blue`/`vis` kurz integriert. Noch kein Gerät hat `v3` geschrieben, daher bleibt `v` = 3. Alles, was unter 0.6.0 gültig war, bleibt gültig.
+
+Die Roh-DB wurde dafür **ein letztes Mal** geleert und die Migration `002` direkt angepasst (2026-10-30). Ab jetzt gibt es echte Daten: Schemaänderungen nur noch als neue Vorwärts-Migration.
+
+| # | Änderung | DB |
+|---|---|---|
+| 1 | `run` Start und Profildatei: `cfg.capture.captures` braucht mindestens ein `dark` statt genau eines; gated Schritte zählen weiter nicht als `dark` | Unique-Index `run_captures_one_dark` entfällt |
+| 2 | `data`: `m.tcs3448` braucht mindestens ein `dark` statt genau eines | keine Änderung |
+| 3 | `gain_control.mode = dark`: Gain jeder beleuchteten Aufnahme aus dem letzten `dark` davor im Zyklus | keine Änderung |
 
 ## Offene Punkte
 

@@ -14,6 +14,7 @@ SCENARIOS = [
     "manual_stop",
     "gain_regulation",
     "gated_capture",
+    "scatter_split",
     "command_rejections",
     "reboot_mid_run",
     "unsynced_start",

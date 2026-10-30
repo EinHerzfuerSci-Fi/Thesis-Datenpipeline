@@ -234,6 +234,7 @@ Ein Test besteht dann im Kern aus `manifest = simulate("mqtt_outage")` und `asse
 | `manual_stop` | Standarddauer bei `dur = null`, `reason = manual` mit `cmd_id` | ✅ |
 | `gain_regulation` | Profil `agc_dark`: `gain_control.mode = dark`, Gain je Aufnahme aus `stages`, `runs.gain_*` (Spec 0.5.0) | ✅ |
 | `gated_capture` | Profil `afterglow`: `dark`, `blue`, gated `blue` und gated `vis` mit eigenem Timing je Schritt, `run_captures`, `tcs_captures.gated` (Spec 0.6.0) | ✅ |
+| `scatter_split` | Profil `scatter_split`: zwei `dark` je Zyklus, eins vor `nir`, eins vor `blue`/`vis` (Spec 1.0.0) | ✅ |
 | `command_rejections` | Start während laufender Messreihe und Stopp mit falscher `run`: `ack rejected` | ✅ |
 | `reboot_mid_run` | kein Ende-Datensatz (`aborted` per Beleg), Boot-Wechsel, `info` neu, Last Will | ✅ |
 | `unsynced_start` | `ts = null` bis zur ersten Synchronisation | ✅ |

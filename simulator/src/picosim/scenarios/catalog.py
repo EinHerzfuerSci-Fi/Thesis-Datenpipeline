@@ -68,6 +68,12 @@ def gated_capture(w: World) -> None:
     w.at(5, lambda: w.laptop.start(w.picos[0].dev, dur=20, profile="afterglow"))
 
 
+@scenario("scatter_split", duration_s=40)
+def scatter_split(w: World) -> None:
+    """Start mit Profil scatter_split: zwei dark-Aufnahmen je Zyklus (Spec 1.0.0)."""
+    w.at(5, lambda: w.laptop.start(w.picos[0].dev, dur=30, profile="scatter_split"))
+
+
 @scenario("command_rejections", duration_s=45)
 def command_rejections(w: World) -> None:
     """Start mit unbekanntem Profil, Start während einer laufenden Messreihe und Stopp mit
