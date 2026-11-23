@@ -1,7 +1,7 @@
 # ADR 0008: Datensicherung der Datenbanken
 
-Stand: 2026-10-06
-Status: angenommen, noch nicht umgesetzt (offene Punkte siehe Ende)
+Stand: 2026-10-06, Dump-Befehl und Wiederherstellungstest 2026-11-23 (D, I)
+Status: angenommen, teilweise umgesetzt: Dump-Befehl mit Hook in `local.yaml`/`usb.yaml`, Wiederherstellungstest, USB-Repo eingerichtet; lokales und Hetzner-Repo sowie Keyboard Maestro noch offen (siehe Ende)
 
 Legt fest, wie die Rohdaten- und die Ergebnis-DB gesichert werden: eine Kopie auf dem Host außerhalb von Docker, eine auf einer USB-Platte und eine außer Haus. Grundlage: [`architecture.md`](../architecture.md) §1 (zwei Übertragungswege MQTT und SD-Karte), §4.4 (SD-Importer, `data/archive/`), §6 (eine DB-Technik, ein Backup-Verfahren), §8 (`tools/dev.py backup`/`restore` als Platzhalter), [ADR 0001](0001-rohdaten-db.md) (Rollen, Bootstrap, Migrationen) und [ADR 0003](0003-ingest-elt.md) (ELT: abgeleitete Tabellen entstehen aus `raw_messages`).
 
@@ -104,6 +104,21 @@ Einzelheiten:
 - **Unkomprimiert**, damit Borg zwischen zwei Dumps deduplizieren kann; Borg komprimiert selbst (`zstd`).
 - Erst in eine temporäre Datei schreiben, dann umbenennen. So sichert Borg nie einen halben Dump.
 
+### Umsetzung (2026-11-23)
+
+| Frage | Entscheidung | Verworfen |
+|---|---|---|
+| Ort des Befehls | **`tools/dev.py backup`**, Logik für Namen und Aufräumen in `pipeline.common.dumps` (Unit-Tests) | Skript `dump.sh` neben der Konfiguration (unabhängig vom Branch, aber unversioniert); beides (zwei Ebenen) |
+| Welche Configs dumpen | **`local.yaml` und `usb.yaml`**: Beim Anstecken entsteht ein frischer Dump, auch solange der stündliche Lauf fehlt | nur `local.yaml` (USB nimmt den letzten stündlichen Dump); alle drei |
+| Alarm | **macOS-Mitteilung** (`osascript display notification`) | zusätzlich Logdatei; Dialog, der bestätigt werden muss |
+
+- `backup --hook` endet immer mit 0 und meldet Fehler als Mitteilung; ohne `--hook` Exit 1. Startet `uv` selbst nicht (z. B. auf einem Branch ohne den Befehl), meldet das ein `|| osascript …` im Hook.
+- Der Befehl hängt wie `compose.yaml` an der Arbeitskopie `~/Github/Thesis-Datenpipeline` und deren Branch.
+- Benutzer und DB nimmt `pg_dump` aus `POSTGRES_USER`/`POSTGRES_DB` des Containers; `.env` wird nicht gelesen.
+- Name `<dienst>-<UTC, YYYYMMDDTHHMMSSZ>.dump`, je DB bleiben die neuesten 48 (`--keep`). Zwischendateien tragen die PID (`….dump.<pid>.tmp`), damit ein gleichzeitiger lokaler und USB-Lauf sich nicht stören; liegengebliebene werden nach einem Tag gelöscht.
+- In `usb.yaml` läuft der Hook als `before: action` (`create`) nach der Prüfung `before: repository`; ohne Platte entsteht kein Dump.
+- borgmatic liest die Passphrase (`encryption_passcommand`) vor allen Hooks: Fehlt der Eintrag im Schlüsselbund, bricht der Lauf ab, bevor gedumpt wird.
+
 ## E. Ziele: drei unabhängige Repos
 
 | Repo | Ort | Schützt gegen |
@@ -177,6 +192,20 @@ Nicht abgedeckt sind Daten, die nur per MQTT ankamen (z. B. bei defekter SD-Kart
 - Rollen und Passwörter: `bootstrap.sql` und `migrate` mit der gesicherten `.env`.
 - Ein Dump aus dem Dump-Ordner lässt sich direkt verwenden; ältere Stände mit `borg extract` oder `borg mount`.
 
+### Wiederherstellungstest (2026-11-23)
+
+`uv run tools/dev.py restore-test [--repo local|usb|hetzner] [--dir …]` spielt je DB den neuesten Dump in einen Wegwerf-Container ein (Image aus `compose.yaml`, also dieselbe Version wie live; kein veröffentlichter Port; mit `pre_restore`/`post_restore` bei TimescaleDB) und vergleicht die Zeilen je Tabelle mit der laufenden DB.
+
+| Frage | Entscheidung | Verworfen |
+|---|---|---|
+| Form | **Befehl in `tools/dev.py`**: prüft die echten Sicherungen, von Keyboard Maestro planbar | Integrationstest mit `testcontainers` (prüft nur das Verfahren an Testdaten, nie die echten Dumps); beides |
+| Quelle | **Dump-Ordner, mit `--repo` das neueste Archiv eines Borg-Repos** (prüft die ganze Kette inkl. Entschlüsselung) | nur Ordner; nur Borg-Repo |
+| Fehler | **nur harte**: `pg_restore` meldet Fehler, Tabelle oder Hypertable fehlt, Tabelle im Dump leer, live gefüllt. Andere Abweichungen nur markiert (`*`) | Dump ≤ live für wachsende Tabellen (scheitert nach `rebuild-raw`); kein Vergleich mit live |
+
+- Läuft die DB nicht, entfällt der Vergleich; geprüft wird dann nur, dass `pg_restore` fehlerfrei durchläuft.
+- `--repo` entpackt in einen temporären Ordner, der danach gelöscht wird; Container werden auch bei Fehlern entfernt.
+- Erster Lauf 2026-11-23 aus dem USB-Repo: `pg_restore` ohne Fehler und Warnungen, alle 25 Tabellen und 5 Hypertables gleich live. Die Warnung von `pg_dump` zu zirkulären Fremdschlüsseln in `continuous_agg` stört die Wiederherstellung nicht.
+
 ## J. Verschlüsselung und Schlüssel
 
 Alle drei Repos sind verschlüsselt (`repokey-blake2`), je mit eigener Passphrase. Sie enthalten `.env` und damit alle Passwörter.
@@ -222,9 +251,10 @@ Beim ersten Zugriff aus Keyboard Maestro fragt macOS, ob `security` den Schlüss
 
 - **Append-only auf der Storage Box** einrichten und prüfen (F); sonst nur Snapshots als Schutz.
 - **`~/.ssh/config`** mitsichern (enthält Benutzer und Host der Storage Box, keine Schlüssel) oder nicht.
-- **Dump-Befehl:** als `tools/dev.py backup` (im Repo, plattformübergreifend, Platzhalter vorhanden; hängt wie `compose.yaml` an der Arbeitskopie) oder als Skript neben der Konfiguration auf dem Host; wie er alarmiert (z. B. `osascript`-Benachrichtigung).
+- ~~**Dump-Befehl**~~: entschieden und umgesetzt 2026-11-23, siehe D, Umsetzung.
+- **Einrichtung auf dem Host:** USB-Repo eingerichtet und gesichert (2026-11-23); offen: Passphrasen, `repo-create` und `key export` für lokal und Hetzner, Keyboard-Maestro-Makros (Zeit- und Volume-Trigger `BorgUSB`).
 - **`tools/dev.py restore`** für den Ablauf in I, oder Wiederherstellung von Hand nach Anleitung.
-- **Wiederherstellungstest:** regelmäßig den letzten Dump in einen frischen Container einspielen und Zeilen zählen, z. B. als Test mit `testcontainers`.
+- ~~**Wiederherstellungstest**~~: umgesetzt 2026-11-23, siehe I. Offen: wie oft und von wem ausgelöst (z. B. Keyboard Maestro wöchentlich mit `--repo local`, Meldung bei Exit ≠ 0).
 - **`data/exports/`** sichern oder nicht (Ausgaben der Auswertung, wiederholbar).
 - **Wie oft und wann** die Hetzner-Archive auf unerwartetes Löschen geprüft werden.
 - **Namen** von Ordnern (`~/Backups/thesis-datenpipeline/{dumps,borg-local}`, `~/.config/borgmatic/thesis/`), Repos und Konfigurationsdateien sind Vorschläge.

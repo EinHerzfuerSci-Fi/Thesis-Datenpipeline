@@ -5,14 +5,27 @@ Die Befehle rufen ``docker compose`` bzw. die Prüfwerkzeuge auf und geben jeden
 vorher aus.
 """
 
+import json
 import os
 import subprocess
 import sys
+import tempfile
+import time
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
+from pipeline.common.dumps import (
+    compare_counts,
+    dump_name,
+    latest_dump,
+    prune_dumps,
+    prune_stale_tmp,
+    tmp_path,
+)
 from pipeline.common.mqtt_auth import (
     SERVICE_USERS,
     MqttUsersError,
@@ -33,6 +46,12 @@ MQTT_PASSWD = ROOT / "data" / "mqtt" / "passwd"
 PIPELINE_PROFILE = ("--profile", "pipeline")
 # Dienste ohne Profil, für `up --infra`.
 INFRA_SERVICES = ("mosquitto", "chrony", "db-raw", "db-results", "grafana", "prometheus")
+# Sicherung (docs/adr/0008-backup.md): Dump-Ordner außerhalb der Arbeitskopie, damit
+# `git clean` oder ein neues Klonen ihn nicht berührt.
+DUMP_DIR = Path.home() / "Backups" / "thesis-datenpipeline" / "dumps"
+DUMP_SERVICES = ("db-raw", "db-results")
+# borgmatic-Konfiguration je Repo, nur auf dem Host (ADR 0008, K).
+BORGMATIC_DIR = Path.home() / ".config" / "borgmatic" / "thesis"
 
 app = typer.Typer(
     add_completion=False,
@@ -306,10 +325,342 @@ def check() -> None:
     python_module("pytest", "-q")
 
 
+class DumpError(Exception):
+    """Ein Dump ist fehlgeschlagen oder leer."""
+
+
+def dump_service(service: str, folder: Path, at: datetime) -> Path:
+    """``pg_dump`` eines DB-Dienstes in den Ordner, erst als Zwischendatei, dann umbenannt.
+
+    Läuft im Container: Der Client passt zur Server-Version, Benutzer und DB kommen aus
+    dessen ``POSTGRES_USER``/``POSTGRES_DB``. Unkomprimiert, damit Borg dedupliziert.
+    """
+    final = folder / dump_name(service, at)
+    tmp = tmp_path(final, os.getpid())
+    command = (
+        "docker", "compose", "exec", "-T", service, "sh", "-c",
+        'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --compress=0',
+    )  # fmt: skip
+    typer.echo("> " + " ".join(command[:-1]) + f" '{command[-1]}' > {final}", err=True)
+    try:
+        with tmp.open("wb") as out:
+            result = subprocess.run(
+                command, cwd=ROOT, stdout=out, stderr=subprocess.PIPE, check=False
+            )
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        msg = f"{service}: {exc}"
+        raise DumpError(msg) from exc
+    stderr = result.stderr.decode(errors="replace").strip()
+    if result.returncode != 0 or tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
+        msg = f"{service}: Exit {result.returncode}: {stderr or 'leerer Dump'}"
+        raise DumpError(msg)
+    if stderr:
+        typer.echo(stderr, err=True)
+    tmp.replace(final)
+    return final
+
+
+def notify(message: str) -> None:
+    """macOS-Mitteilung; anderswo nur die Ausgabe auf stderr."""
+    if sys.platform != "darwin":
+        return
+    # Text als Argument statt im Skript: Anführungszeichen in der Meldung sind harmlos.
+    script = (
+        "on run argv",
+        'display notification (item 1 of argv) with title "Thesis-Backup"',
+        "end run",
+    )
+    args = [arg for line in script for arg in ("-e", line)]
+    subprocess.run(["/usr/bin/osascript", *args, message], check=False)
+
+
 @app.command()
-def backup() -> None:
-    """Noch nicht umgesetzt: Datenbanken und Datei-Archiv sichern."""
-    not_implemented("backup")
+def backup(
+    folder: Annotated[
+        Path, typer.Option("--dir", help="Dump-Ordner (außerhalb der Arbeitskopie)")
+    ] = DUMP_DIR,
+    keep: Annotated[
+        int, typer.Option(min=1, help="Dumps je DB, die liegen bleiben")
+    ] = 48,
+    hook: Annotated[
+        bool,
+        typer.Option(
+            "--hook",
+            help="Als borgmatic-Hook: immer Exit 0, Fehler als macOS-Mitteilung.",
+        ),
+    ] = False,
+) -> None:
+    """Beide Datenbanken mit pg_dump in den Dump-Ordner sichern (docs/adr/0008-backup.md, D).
+
+    Behält je DB die neuesten ``--keep`` Dumps. Die Dateien sichert borgmatic (lokal,
+    USB) danach mit dem übrigen Bestand; ohne ``--hook`` Exit 1, wenn ein Dump fehlschlägt.
+    Setzt laufende DB-Container voraus (`up`).
+    """
+    folder = folder.expanduser()
+    folder.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(UTC)
+    failed: list[str] = []
+    for service in DUMP_SERVICES:
+        try:
+            path = dump_service(service, folder, now)
+        except DumpError as exc:
+            failed.append(str(exc))
+            typer.echo(f"Dump fehlgeschlagen: {exc}", err=True)
+        else:
+            typer.echo(f"{path.name}: {path.stat().st_size / 1e6:.1f} MB", err=True)
+    removed = prune_dumps(folder, DUMP_SERVICES, keep)
+    removed += prune_stale_tmp(folder, now, timedelta(days=1))
+    if removed:
+        typer.echo(f"{len(removed)} alte Dateien gelöscht", err=True)
+    if failed:
+        if hook:
+            notify(
+                f"Dump fehlgeschlagen ({len(failed)}/{len(DUMP_SERVICES)}): {failed[0]}"
+            )
+            return
+        raise typer.Exit(1)
+
+
+class Repo(StrEnum):
+    local = "local"
+    usb = "usb"
+    hetzner = "hetzner"
+
+
+# Zeilen je Tabelle aller eigenen Schemas, als "schema.tabelle|n"; ohne Erweiterungen.
+COUNT_ROWS_SQL = """
+select format('%s.%s|%s', n.nspname, c.relname,
+  (xpath('/row/n/text()', query_to_xml(
+     format('select count(*) as n from %I.%I', n.nspname, c.relname),
+     false, true, '')))[1]::text)
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+where c.relkind in ('r', 'p') and not c.relispartition
+  and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')
+  and n.nspname not like '\\_timescaledb%' and n.nspname not like 'timescaledb\\_%'
+  and not exists (select 1 from pg_depend d
+                  where d.objid = c.oid and d.deptype = 'e')
+order by 1
+"""
+HYPERTABLES_SQL = (
+    "select count(*) from pg_extension e, timescaledb_information.hypertables "
+    "where e.extname = 'timescaledb'"
+)
+RESTORE_DB = "restore_test"
+# Nur für den Wegwerf-Container ohne veröffentlichten Port.
+RESTORE_PASSWORD = "restore-test-only"  # noqa: S105
+
+
+def parse_counts(output: str) -> dict[str, int]:
+    rows = (line.rpartition("|") for line in output.splitlines() if "|" in line)
+    return {name: int(n) for name, _, n in rows}
+
+
+def compose_image(service: str) -> str:
+    """Image des Dienstes laut compose.yaml: gleiche Version wie live (ADR 0008, I)."""
+    config = subprocess.run(
+        ["docker", "compose", "config", "--format", "json"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return json.loads(config)["services"][service]["image"]
+
+
+def live_query(service: str, sql: str) -> str | None:
+    """Abfrage in der laufenden DB; ``None``, wenn der Dienst nicht läuft."""
+    running = subprocess.run(
+        ["docker", "compose", "ps", "-q", service],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    if not running:
+        return None
+    # SQL als Argument $1 der Shell, damit es nicht durch zwei Quoting-Ebenen muss.
+    psql = 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -Atc "$1"'
+    command = ("docker", "compose", "exec", "-T", service, "sh", "-c", psql, "sh", sql)
+    return subprocess.run(
+        command, cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+
+
+class RestoreContainer:
+    """Wegwerf-Container mit dem Image eines DB-Dienstes, ohne veröffentlichten Port."""
+
+    def __init__(self, service: str) -> None:
+        self.name = f"{PROJECT}-restore-test-{service}-{os.getpid()}"
+        self.image = compose_image(service)
+
+    def __enter__(self) -> RestoreContainer:
+        run(
+            "docker", "run", "-d", "--rm", "--name", self.name,
+            "-e", f"POSTGRES_PASSWORD={RESTORE_PASSWORD}",
+            "-e", "TIMESCALEDB_TELEMETRY=off",
+            self.image,
+        )  # fmt: skip
+        self.wait()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        subprocess.run(
+            ["docker", "rm", "-f", self.name], capture_output=True, check=False
+        )
+
+    def exec(
+        self, *args: str, stdin: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        # Über TCP statt Socket: Während der Initialisierung lauscht Postgres nur am Socket,
+        # erst der endgültige Server nimmt TCP an (siehe wait).
+        command = [
+            "docker", "exec", "-i", "-e", f"PGPASSWORD={RESTORE_PASSWORD}", self.name,
+            *args, "-h", "127.0.0.1", "-U", "postgres",
+        ]  # fmt: skip
+        if stdin is None:
+            return subprocess.run(command, capture_output=True, text=True, check=False)
+        with stdin.open("rb") as source:
+            result = subprocess.run(
+                command, stdin=source, capture_output=True, check=False
+            )
+        return subprocess.CompletedProcess(
+            result.args,
+            result.returncode,
+            result.stdout.decode(errors="replace"),
+            result.stderr.decode(errors="replace"),
+        )
+
+    def sql(self, sql: str, db: str = RESTORE_DB) -> str:
+        result = self.exec("psql", "-d", db, "-v", "ON_ERROR_STOP=1", "-Atc", sql)
+        if result.returncode != 0:
+            msg = f"{self.name}: {result.stderr.strip()}"
+            raise DumpError(msg)
+        return result.stdout
+
+    def wait(self, timeout: float = 120) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.exec("psql", "-d", "postgres", "-Atc", "select 1").returncode == 0:
+                return
+            time.sleep(1)
+        msg = f"{self.name}: nach {timeout:.0f} s nicht bereit"
+        raise DumpError(msg)
+
+
+def restore_dump(service: str, dump: Path) -> bool:
+    """Dump in einen Wegwerf-Container einspielen und mit der live-DB vergleichen.
+
+    Gibt ``True`` zurück, wenn kein harter Fehler auftrat (siehe ``TableCheck.problem``).
+    """
+    typer.echo(f"\n{service}: {dump.name} ({dump.stat().st_size / 1e6:.1f} MB)", err=True)
+    ok = True
+    with RestoreContainer(service) as box:
+        box.sql(f"create database {RESTORE_DB}", db="postgres")
+        timescale = bool(
+            box.sql("select 1 from pg_available_extensions where name = 'timescaledb'")
+        )
+        if timescale:
+            # ADR 0008, I: vor pg_restore anhalten, danach wieder einschalten.
+            box.sql("create extension if not exists timescaledb")
+            box.sql("select timescaledb_pre_restore()")
+        result = box.exec(
+            "pg_restore", "-d", RESTORE_DB, "--no-owner", "--no-privileges", stdin=dump
+        )
+        if timescale:
+            box.sql("select timescaledb_post_restore()")
+        messages = result.stderr.strip()
+        if result.returncode != 0 or "error" in messages:
+            ok = False
+            typer.echo(f"pg_restore: Exit {result.returncode}\n{messages}", err=True)
+        elif messages:
+            typer.echo(messages, err=True)
+        restored = parse_counts(box.sql(COUNT_ROWS_SQL))
+        hypertables = int(box.sql(HYPERTABLES_SQL) or 0) if timescale else 0
+
+    live_output = live_query(service, COUNT_ROWS_SQL)
+    live = None if live_output is None else parse_counts(live_output)
+    checks = compare_counts(restored, live)
+    width = max((len(check.name) for check in checks), default=10)
+    typer.echo(f"{'Tabelle':<{width}} {'Dump':>9} {'live':>9}", err=True)
+    for check in checks:
+        mark = (
+            f"  <- {check.problem}" if check.problem else ("  *" if check.differs else "")
+        )
+        restored_cell, live_cell = (
+            "-" if n is None else str(n) for n in (check.restored, check.live)
+        )
+        typer.echo(
+            f"{check.name:<{width}} {restored_cell:>9} {live_cell:>9}{mark}", err=True
+        )
+    ok = ok and not any(check.problem for check in checks)
+    if live is None:
+        typer.echo(f"{service} läuft nicht: kein Vergleich mit live.", err=True)
+    elif timescale:
+        live_hypertables = int(live_query(service, HYPERTABLES_SQL) or 0)
+        typer.echo(f"Hypertables: Dump {hypertables}, live {live_hypertables}", err=True)
+        if hypertables < live_hypertables:
+            ok = False
+            typer.echo("<- Hypertables fehlen im Dump", err=True)
+    return ok
+
+
+def extract_dumps(repo: Repo, folder: Path, target: Path) -> Path:
+    """Dump-Ordner aus dem neuesten Archiv eines Borg-Repos nach ``target`` holen."""
+    config = BORGMATIC_DIR / f"{repo}.yaml"
+    # Borg speichert Pfade ohne führenden "/"; alles bis auf den letzten Teil abstreifen.
+    archived = folder.relative_to(folder.anchor)
+    run(
+        "/opt/homebrew/bin/borgmatic", "-c", str(config), "extract",
+        "--archive", "latest",
+        "--path", archived.as_posix(),
+        "--destination", str(target),
+        "--strip-components", str(len(archived.parts) - 1),
+    )  # fmt: skip
+    return target / folder.name
+
+
+@app.command("restore-test")
+def restore_test(
+    repo: Annotated[
+        Repo | None,
+        typer.Option(
+            help="Dumps aus dem neuesten Archiv dieses Borg-Repos statt dem Ordner"
+        ),
+    ] = None,
+    folder: Annotated[Path, typer.Option("--dir", help="Dump-Ordner")] = DUMP_DIR,
+) -> None:
+    """Neueste Dumps in Wegwerf-Container einspielen und prüfen (docs/adr/0008-backup.md, I).
+
+    Je DB ein Container mit dem Image aus compose.yaml, ohne veröffentlichten Port;
+    danach Zeilen je Tabelle gegen die laufende DB. Exit 1 nur bei harten Fehlern:
+    pg_restore meldet Fehler, eine Tabelle oder Hypertable fehlt, oder eine Tabelle ist
+    im Dump leer, live aber gefüllt. Andere Abweichungen markiert ``*``: Seit dem Dump
+    kamen Daten hinzu, oder ``rebuild-raw`` hat abgeleitete Tabellen neu gefüllt.
+    """
+    folder = folder.expanduser()
+    with tempfile.TemporaryDirectory(prefix="restore-test-") as scratch:
+        source = folder if repo is None else extract_dumps(repo, folder, Path(scratch))
+        failed: list[str] = []
+        for service in DUMP_SERVICES:
+            dump = latest_dump(source, service)
+            if dump is None:
+                typer.echo(f"{service}: kein Dump in {source}", err=True)
+                failed.append(service)
+                continue
+            try:
+                if not restore_dump(service, dump):
+                    failed.append(service)
+            except DumpError as exc:
+                typer.echo(f"{service}: {exc}", err=True)
+                failed.append(service)
+    if failed:
+        typer.echo(
+            f"\nWiederherstellungstest fehlgeschlagen: {', '.join(failed)}", err=True
+        )
+        raise typer.Exit(1)
+    typer.echo("\nWiederherstellungstest bestanden.", err=True)
 
 
 @app.command()
