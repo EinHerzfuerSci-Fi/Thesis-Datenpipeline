@@ -34,4 +34,10 @@ else
     echo "chrony: Abgleich mit $upstream, ohne Erreichbarkeit Stratum 10"
 fi
 
+# Nach einem harten Stopp (VM-Neustart, Ruhezustand) bleibt die PID-Datei in der
+# Schreibschicht des Containers liegen und enthält "1". chronyd läuft hier selbst als
+# PID 1, hält sich daher für eine zweite Instanz und beendet sich bei jedem Neustart.
+# In diesem Container läuft chronyd nur über dieses Skript, die Datei ist also immer alt.
+rm -f /run/chrony/chronyd.pid
+
 exec chronyd -d -x -f "$conf"

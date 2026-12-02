@@ -8,6 +8,7 @@ dependencies = [
     "datenspec",
     "fastapi>=0.143.3",
     "numpy>=2.5.3",
+    "openpyxl>=3.1.5",
     "paho-mqtt>=2.1.0",
     "pandas>=3.0.6",
     "prometheus-client>=0.26.0",
@@ -59,6 +60,7 @@ notebooks = [
     "jupyterlab>=4.6.4",
     "matplotlib>=3.11.2",
     "plotly>=7.1.0",
+    "scikit-learn>=1.9.1",
 ]
 
 [tool.uv]

@@ -1,6 +1,6 @@
 # ADR 0010: Zeitserver für die Picos
 
-Stand: 2026-10-12
+Stand: 2026-10-12, ergänzt 2026-11-17 (alte PID-Datei nach hartem Stopp, siehe Folgen)
 Status: angenommen und umgesetzt, mit offenen Punkten (siehe Ende)
 
 Legt fest, woher die Picos ihre Zeit bekommen. Grundlage: [`architecture.md`](../architecture.md) §4.2 (lokaler NTP-Server, `ts` in ganzen Sekunden, Korrektur in der Auswertung), [ADR 0008](0008-backup.md) (Host ist ein Mac mit OrbStack, später evtl. Windows). Bisher stand in §4.2 „chrony direkt auf dem Host, nicht im Container“; umgesetzt war nichts (`infra/chrony/` war leer). Ohne Zeitserver bleibt `ts` beim Pico `null`, und die Pipeline schätzt die Zeit aus `ts_received − up`; bei reinen SD-Daten liegt diese Schätzung um die Zeit bis zum Import daneben.
@@ -85,13 +85,14 @@ Gemessen mit OrbStack: Port-Mapping `123:123/udp` und `network_mode: host` sind 
 |---|---|
 | `infra/chrony/Dockerfile` | `alpine:3.22.6` mit `chrony~4.6` |
 | `infra/chrony/chrony.conf` | `allow all`, `local stratum 10`, `driftfile` (Volume `chrony-data`), `cmdport 0` |
-| `infra/chrony/start.sh` | hängt die Quellen aus `NTP_UPSTREAM` an, prüft die Einträge, startet `chronyd -d -x` |
+| `infra/chrony/start.sh` | hängt die Quellen aus `NTP_UPSTREAM` an, prüft die Einträge, löscht eine alte PID-Datei, startet `chronyd -d -x` |
 | `compose.yaml` | Dienst `chrony`: Port 123/udp, Healthcheck `chronyc -n tracking` (antwortet chronyd? nicht: ist es abgeglichen?) |
 | `tests/integration/test_chrony.py` | Antwort ohne Internet (Stratum 10), Rückfall bei nicht erreichbaren Quellen, Healthcheck, Ablehnung ungültiger `NTP_UPSTREAM` |
 
 ## Folgen
 
 - Steht der Stack, gibt es keine Zeit. Ein bereits synchronisierter Pico läuft mit seiner Uhr weiter; `ts = null` bekommt nur ein Pico, der in dieser Zeit bootet. Nach einem Neustart von OrbStack startet `chrony` von selbst (`unless-stopped`), nach einem ausdrücklichen Stopp nicht.
+- Wird chronyd hart beendet (Neustart von OrbStack oder des Macs), bleibt `/run/chrony/chronyd.pid` mit Inhalt `1` in der Schreibschicht des Containers liegen; `unless-stopped` startet denselben Container neu, nicht einen frischen. chronyd läuft selbst als PID 1, hält sich deshalb für eine zweite Instanz und beendet sich bei jedem Start („Another chronyd may already be running (pid=1)“). Aufgefallen am 2026-11-17: 22 Neustarts, keine Zeit für die Picos, der Healthcheck kam nie zum Zug. Seitdem löscht `start.sh` die Datei vor dem Start; das ist sicher, weil chronyd im Container nur über `start.sh` läuft.
 - Ohne Internet liefert der Dienst die Uhr des Hosts samt Drift der VM (≈ 1,7 ppm gemessen) unkorrigiert. Für `ts` in ganzen Sekunden reicht das; die Fehlerbetrachtung der Thesis muss es nennen.
 - Mit Internet ist die Abweichung der Host-Uhr ein Messwert: `chronyc tracking` („System time“).
 - Die Picos brauchen die IP des Hosts als NTP-Server (MicroPython kennt kein mDNS); der Host braucht dafür eine feste Adresse im Messnetz.
