@@ -484,6 +484,126 @@
       }
     },
     {
+      "id": 8,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "state-timeline",
+      "title": "MQTT-Verbindung der Picos",
+      "description": "Verbindungsverlauf je Pico in den letzten 15 Minuten aus device_status: online meldet der Pico nach dem Verbinden, offline setzt der Broker per Last Will, sobald die Verbindung abreißt. Der Zustand am linken Rand ist der letzte Statuswechsel vor dem Fenster. Fester Zeitraum, unabhängig vom Zeitwähler des Dashboards.",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 16,
+        "h": 5
+      },
+      "timeFrom": "15m",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT x.time, coalesce(d.device_name, x.device_id) AS metric, (x.status = 'online')::int AS wert\nFROM (\n  -- Zustand zu Beginn des Fensters: letzter Statuswechsel davor\n  SELECT $__timeFrom()::timestamptz AS time, s.device_id, s.status\n  FROM (\n    SELECT DISTINCT ON (device_id) device_id, status\n    FROM device_status\n    WHERE ts_received < $__timeFrom()::timestamptz\n    ORDER BY device_id, ts_received DESC\n  ) s\n  UNION ALL\n  -- Statuswechsel im Fenster\n  SELECT ts_received, device_id, status\n  FROM device_status\n  WHERE $__timeFilter(ts_received)\n  UNION ALL\n  -- aktueller Zustand, damit der Balken bis zum rechten Rand reicht\n  SELECT $__timeTo()::timestamptz, s.device_id, s.status\n  FROM (\n    SELECT DISTINCT ON (device_id) device_id, status\n    FROM device_status\n    WHERE ts_received <= $__timeTo()::timestamptz\n    ORDER BY device_id, ts_received DESC\n  ) s\n) x\nLEFT JOIN devices_current d USING (device_id)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "online",
+                  "color": "green",
+                  "index": 0
+                },
+                "0": {
+                  "text": "offline",
+                  "color": "red",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0,
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "rowHeight": 0.8,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "marcusolsson-dynamictext-panel",
+      "title": "Timer",
+      "description": "Manueller Countdown für Handgriffe am Versuch. Dauer mit den Schritt-Knöpfen oder den Minuten-Vorgaben (1 / 5 / 10 / 30) einstellen, dann Start. Nach Ablauf blinkt die Anzeige rot und zählt die überzogene Zeit. Der Zustand liegt nur in diesem Browser (localStorage): er übersteht Refresh und Neuladen, ist aber auf einem anderen Gerät nicht sichtbar und wird nicht in der Datenbank festgehalten.",
+      "gridPos": {
+        "x": 16,
+        "y": 12,
+        "w": 8,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT 1 AS timer"
+        }
+      ],
+      "options": {
+        "content": "<div id=\"lt-timer\"></div>",
+        "defaultContent": "<div id=\"lt-timer\"></div>",
+        "renderMode": "allRows",
+        "editors": [
+          "afterRender",
+          "styles"
+        ],
+        "editor": {
+          "format": "auto",
+          "height": 200,
+          "language": "html"
+        },
+        "helpers": "",
+        "styles": "#lt-timer { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; height: 100%; }\n#lt-timer .lt-time { font-size: 2.6em; font-weight: 500; line-height: 1.1; font-variant-numeric: tabular-nums; }\n#lt-timer .lt-note { font-size: 0.85em; opacity: 0.7; }\n#lt-timer .lt-row { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; }\n#lt-timer .lt-btn { font: inherit; font-size: 0.85em; color: inherit; background: transparent; border: 1px solid rgba(128, 128, 128, 0.5); border-radius: 4px; padding: 2px 8px; cursor: pointer; }\n#lt-timer .lt-btn:hover:not(:disabled) { background: rgba(128, 128, 128, 0.2); }\n#lt-timer .lt-btn:disabled { opacity: 0.35; cursor: default; }\n#lt-timer .lt-primary { background: #3871dc; border-color: #3871dc; color: #fff; padding: 2px 16px; }\n#lt-timer .lt-primary:hover:not(:disabled) { background: #2f5fb8; }\n#lt-timer .lt-preset { border-style: dashed; }\n#lt-timer[data-state=\"run\"] .lt-time { color: #5794f2; }\n#lt-timer[data-state=\"pause\"] .lt-time { opacity: 0.6; }\n#lt-timer[data-state=\"done\"] .lt-time { color: #f2495c; animation: lt-blink 1s steps(2, start) infinite; }\n@keyframes lt-blink { to { visibility: hidden; } }\n",
+        "status": "",
+        "externalStyles": [],
+        "contentPartials": [],
+        "wrap": false,
+        "afterRender": "// Countdown im Leitstand. Zustand in localStorage (absolute Endzeit), damit er\n// Dashboard-Refresh, Neuladen und einen schlafenden Tab übersteht.\nconst root = document.querySelector('#lt-timer');\nif (!root) { return; }\nconst KEY = 'leitstand-timer';\nconst load = () => {\n  try {\n    const s = JSON.parse(localStorage.getItem(KEY));\n    if (s && typeof s.dur === 'number') { return s; }\n  } catch (e) { /* kaputter Eintrag: neu anfangen */ }\n  return { dur: 300, endAt: null, left: null };\n};\nlet st = load();\nconst save = () => localStorage.setItem(KEY, JSON.stringify(st));\nconst fmt = (ms) => {\n  const s = Math.floor(Math.abs(ms) / 1000 + (ms > 0 ? 0.999 : 0));\n  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;\n  const p = (n) => String(n).padStart(2, '0');\n  return (h ? h + ':' : '') + p(m) + ':' + p(sec);\n};\n\nroot.textContent = '';\nconst el = (tag, cls, text) => {\n  const e = document.createElement(tag);\n  if (cls) { e.className = cls; }\n  if (text) { e.textContent = text; }\n  return e;\n};\nconst display = el('div', 'lt-time');\nconst note = el('div', 'lt-note');\nconst main = el('div', 'lt-row');\nconst adjust = el('div', 'lt-row');\nconst button = (parent, label, onClick, cls) => {\n  const b = el('button', 'lt-btn' + (cls ? ' ' + cls : ''), label);\n  b.type = 'button';\n  b.addEventListener('click', () => { onClick(); save(); render(); });\n  parent.appendChild(b);\n  return b;\n};\nconst idle = () => st.endAt === null && st.left === null;\nconst setDur = (s) => { st.dur = Math.min(Math.max(s, 10), 86400); };\nconst go = button(main, 'Start', () => {\n  if (st.endAt !== null) {            // läuft -> Pause (nach Ablauf wirkungslos)\n    const left = st.endAt - Date.now();\n    if (left > 0) { st.left = left; st.endAt = null; }\n  } else {                            // bereit oder pausiert -> läuft\n    st.endAt = Date.now() + (st.left !== null ? st.left : st.dur * 1000);\n    st.left = null;\n  }\n}, 'lt-primary');\nbutton(main, 'Zurücksetzen', () => { st.endAt = null; st.left = null; });\nconst adj = [\n  button(adjust, '−1 min', () => setDur(st.dur - 60)),\n  button(adjust, '−10 s', () => setDur(st.dur - 10)),\n  button(adjust, '+10 s', () => setDur(st.dur + 10)),\n  button(adjust, '+1 min', () => setDur(st.dur + 60)),\n  button(adjust, '1', () => setDur(60), 'lt-preset'),\n  button(adjust, '5', () => setDur(300), 'lt-preset'),\n  button(adjust, '10', () => setDur(600), 'lt-preset'),\n  button(adjust, '30', () => setDur(1800), 'lt-preset'),\n];\nroot.append(display, note, main, adjust);\n\nfunction render() {\n  st = load();                        // auch Änderungen aus einem zweiten Tab übernehmen\n  let ms, state;\n  if (st.endAt !== null) { ms = st.endAt - Date.now(); state = ms > 0 ? 'run' : 'done'; }\n  else if (st.left !== null) { ms = st.left; state = 'pause'; }\n  else { ms = st.dur * 1000; state = 'idle'; }\n  display.textContent = state === 'done' ? '00:00' : fmt(ms);\n  root.dataset.state = state;\n  note.textContent = {\n    idle: 'bereit · Minuten: 1 / 5 / 10 / 30',\n    run: 'läuft · von ' + fmt(st.dur * 1000),\n    pause: 'pausiert',\n    done: 'abgelaufen seit ' + fmt(Math.min(ms, -1)),\n  }[state];\n  go.textContent = { idle: 'Start', run: 'Pause', pause: 'Weiter', done: 'Abgelaufen' }[state];\n  go.disabled = state === 'done';\n  adj.forEach((b) => { b.disabled = state !== 'idle'; });\n}\nrender();\nclearInterval(window.__ltTimerInterval);\nwindow.__ltTimerInterval = setInterval(render, 250);\nreturn () => clearInterval(window.__ltTimerInterval);\n"
+      }
+    },
+    {
       "id": 4,
       "type": "barchart",
       "title": "Letztes Spektrum je Pico und Beleuchtung",
@@ -494,7 +614,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 12,
+        "y": 17,
         "w": 12,
         "h": 9
       },
@@ -559,7 +679,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 12,
+        "y": 17,
         "w": 12,
         "h": 9
       },
@@ -689,7 +809,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 21,
+        "y": 26,
         "w": 24,
         "h": 7
       },
@@ -834,7 +954,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 33,
         "w": 24,
         "h": 7
       },

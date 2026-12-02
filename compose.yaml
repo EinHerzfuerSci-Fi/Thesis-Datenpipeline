@@ -170,9 +170,11 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?in .env setzen}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?in .env setzen}
       GF_ANALYTICS_REPORTING_ENABLED: "false"
-      # Plugins für das Befehlsformular (docs/adr/0011-befehls-bridge.md, E und G), feste
-      # Versionen; installiert beim Start, bevor Grafana die Provisionierung liest.
-      GF_PLUGINS_PREINSTALL_SYNC: volkovlabs-form-panel@6.3.5,yesoreyeram-infinity-datasource@4.1.1
+      # Plugins für das Befehlsformular (docs/adr/0011-befehls-bridge.md, E und G) und den
+      # Timer im Leitstand (marcusolsson-dynamictext-panel, Business Text: HTML mit
+      # JavaScript), feste Versionen; installiert beim Start, bevor Grafana die
+      # Provisionierung liest.
+      GF_PLUGINS_PREINSTALL_SYNC: volkovlabs-form-panel@6.3.5,yesoreyeram-infinity-datasource@4.1.1,marcusolsson-dynamictext-panel@6.3.1
       # Secret der Datenquelle cmd-bridge; steht nicht im Dashboard und nicht in der API.
       CMD_BRIDGE_TOKEN: ${CMD_BRIDGE_TOKEN:?in .env setzen}
       RAW_DB_NAME: ${RAW_DB_NAME}

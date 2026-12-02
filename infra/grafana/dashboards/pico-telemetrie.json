@@ -1,0 +1,1175 @@
+{
+  "uid": "pico-telemetrie",
+  "title": "Pico-Telemetrie",
+  "description": "Gesundheit der Picos nahezu live aus der Rohdaten-DB (telemetry): RAM, CPU-Temperatur, WLAN, MQTT, SD und Puffer aus den tele-Snapshots (~60 s), dazu die aktuelle Luftfeuchte aus den Messwerten. Zeitsynchronisation (tele.ntp) steht im Dashboard „Zeitsynchronisation“, die Dienste der Pipeline in „Pipeline-Gesundheit“.",
+  "tags": [
+    "picos",
+    "telemetrie"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "10s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "5s",
+      "10s",
+      "30s",
+      "1m",
+      "5m"
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "device",
+        "label": "Pico",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "rohdaten"
+        },
+        "query": "SELECT device_id AS __value, coalesce(device_name, device_id) AS __text\nFROM devices_current ORDER BY 2",
+        "definition": "SELECT device_id AS __value, coalesce(device_name, device_id) AS __text FROM devices_current ORDER BY 2",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 0
+      },
+      {
+        "name": "source",
+        "label": "Quelle",
+        "type": "custom",
+        "query": "mqtt,sd",
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "selected": true,
+          "text": "mqtt",
+          "value": "mqtt"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "mqtt",
+            "value": "mqtt"
+          },
+          {
+            "selected": false,
+            "text": "sd",
+            "value": "sd"
+          }
+        ]
+      }
+    ]
+  },
+  "links": [
+    {
+      "title": "Zeitsynchronisation",
+      "type": "link",
+      "url": "/d/zeitsynchronisation",
+      "keepTime": true
+    },
+    {
+      "title": "Pico-Ereignisse",
+      "type": "link",
+      "url": "/d/pico-ereignisse",
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "type": "row",
+      "title": "Aktuell",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "id": 1
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "table",
+      "title": "Letzter Snapshot je Pico",
+      "description": "Jüngster tele-Datensatz je Pico im Zeitraum (Quelle und Pico aus den Variablen). „Status“: letzter Eintrag in device_status (online/offline per Last Will), unabhängig von der Telemetrie. „Empfangen vor“: Alter des Snapshots seit Ankunft in der Rohdaten-DB; die Picos senden etwa alle 60 s, ab 2 min gelb, ab 5 min rot. „Puffer“: buf_fill / buf_cap. Reconnects und fehlgeschlagene Publishes zählen seit dem Boot.",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 24,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  coalesce(d.device_name, t.device_id) AS \"Pico\",\n  d.status AS \"Status\",\n  t.boot_id AS \"Boot\",\n  d.fw AS \"Firmware\",\n  extract(epoch FROM now() - t.ts_received) AS \"Empfangen vor\",\n  t.uptime_ms / 1000.0 AS \"Uptime\",\n  t.mem_free_b AS \"RAM frei\",\n  t.cpu_temp_c AS \"CPU-Temp\",\n  t.vsys_v AS \"VSYS\",\n  t.wlan_rssi_dbm AS \"RSSI\",\n  t.wlan_ssid AS \"SSID\",\n  t.mqtt_state AS \"MQTT\",\n  t.sd_state AS \"SD\",\n  CASE WHEN t.buf_cap > 0 THEN t.buf_fill::float / t.buf_cap END AS \"Puffer\",\n  t.mqtt_reconnects AS \"Reconnects\",\n  t.mqtt_pub_fail AS \"Pub. fehlgeschl.\"\nFROM (\n  SELECT DISTINCT ON (t.device_id) t.*\n  FROM telemetry t\n  WHERE $__timeFilter(t.ts_device)\n    AND t.source = ${source:sqlstring}\n    AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  ORDER BY t.device_id, t.ts_device DESC, t.seq DESC\n) t\nLEFT JOIN devices_current d USING (device_id)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "online": {
+                        "text": "online",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "offline": {
+                        "text": "offline",
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Empfangen vor"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 120
+                    },
+                    {
+                      "color": "red",
+                      "value": 300
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Uptime"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RAM frei"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "decbytes"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU-Temp"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "celsius"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "VSYS"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "volt"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "noValue",
+                "value": "–"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RSSI"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dBm"
+              },
+              {
+                "id": "noValue",
+                "value": "–"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": -80
+                    },
+                    {
+                      "color": "green",
+                      "value": -70
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SSID"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "–"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "MQTT"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "CONNECTED": {
+                        "text": "verbunden",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "DEGRADED": {
+                        "text": "eingeschränkt",
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "DISCONNECTED": {
+                        "text": "getrennt",
+                        "color": "red",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SD"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "CONNECTED": {
+                        "text": "verbunden",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "DEGRADED": {
+                        "text": "eingeschränkt",
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "DISCONNECTED": {
+                        "text": "getrennt",
+                        "color": "red",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Puffer"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic",
+                  "valueDisplayMode": "text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 0.5
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.8
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "id": 2
+    },
+    {
+      "type": "row",
+      "title": "System",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "id": 3
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "bargauge",
+      "title": "Freier RAM",
+      "description": "Aktueller mem_free_b je Pico (jüngster tele-Snapshot im Zeitraum). Skala bis 400 kB: knapp über dem bisher höchsten gemeldeten Wert (≈ 394 kB). Unter 100 kB gelb, unter 50 kB rot (Richtwerte, nicht aus der Spec).",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 8,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT coalesce(d.device_name, t.device_id) AS \"Pico\", t.mem_free_b AS wert\nFROM (\n  SELECT DISTINCT ON (t.device_id) t.*\n  FROM telemetry t\n  WHERE $__timeFilter(t.ts_device)\n    AND t.source = ${source:sqlstring}\n    AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  ORDER BY t.device_id, t.ts_device DESC, t.seq DESC\n) t\nLEFT JOIN devices_current d USING (device_id)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes",
+          "decimals": 0,
+          "min": 0,
+          "max": 400000,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 50000
+              },
+              {
+                "color": "green",
+                "value": 100000
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "valueMode": "color",
+        "showUnfilled": true,
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "sizing": "auto",
+        "reduceOptions": {
+          "values": true,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^wert$/"
+        },
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "id": 4
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "bargauge",
+      "title": "CPU-Temperatur",
+      "description": "Aktuelle cpu_temp_c je Pico (jüngster tele-Snapshot im Zeitraum, interner Sensor des RP2040). Skala 0–85 °C (obere Betriebsgrenze des RP2040). Ab 60 °C gelb, ab 75 °C rot (Richtwerte, nicht aus der Spec).",
+      "gridPos": {
+        "x": 8,
+        "y": 8,
+        "w": 8,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT coalesce(d.device_name, t.device_id) AS \"Pico\", t.cpu_temp_c AS wert\nFROM (\n  SELECT DISTINCT ON (t.device_id) t.*\n  FROM telemetry t\n  WHERE $__timeFilter(t.ts_device)\n    AND t.source = ${source:sqlstring}\n    AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n  ORDER BY t.device_id, t.ts_device DESC, t.seq DESC\n) t\nLEFT JOIN devices_current d USING (device_id)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "decimals": 1,
+          "min": 0,
+          "max": 85,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 60
+              },
+              {
+                "color": "red",
+                "value": 75
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "valueMode": "color",
+        "showUnfilled": true,
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "sizing": "auto",
+        "reduceOptions": {
+          "values": true,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^wert$/"
+        },
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "id": 5
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "bargauge",
+      "title": "Relative Luftfeuchte (DHT22)",
+      "description": "Aktuelle dht22_rh je Pico: jüngster data-Datensatz mit Feuchtewert im Zeitraum (measurements, Quelle und Pico aus den Variablen). Kein tele-Wert, sondern ein Messwert; Verlauf im Dashboard „Messwerte live“.",
+      "gridPos": {
+        "x": 16,
+        "y": 8,
+        "w": 8,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT coalesce(d.device_name, m.device_id) AS \"Pico\", m.dht22_rh AS wert\nFROM (\n  SELECT DISTINCT ON (m.device_id) m.device_id, m.dht22_rh\n  FROM measurements m\n  WHERE $__timeFilter(m.ts_device)\n    AND m.source = ${source:sqlstring}\n    AND m.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n    AND m.dht22_rh IS NOT NULL\n  ORDER BY m.device_id, m.ts_device DESC, m.seq DESC\n) m\nLEFT JOIN devices_current d USING (device_id)\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "min": 0,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "valueMode": "color",
+        "showUnfilled": true,
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "sizing": "auto",
+        "reduceOptions": {
+          "values": true,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^wert$/"
+        },
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "id": 14
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Uptime",
+      "description": "uptime_ms je Pico. Ein Sprung auf null ist ein Neustart (neuer Boot).",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(t.ts_device, $__interval), coalesce(d.device_name, t.device_id) AS metric, max(t.uptime_ms / 1000.0) AS wert\nFROM telemetry t\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(t.ts_device)\n  AND t.source = ${source:sqlstring}\n  AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dtdurations",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 6
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Pufferfüllung",
+      "description": "buf_fill / buf_cap je Pico; Maximum je Panel-Intervall. Der Puffer füllt sich, wenn der Pico Nachrichten nicht per MQTT loswird.",
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(t.ts_device, $__interval), coalesce(d.device_name, t.device_id) AS metric, max(CASE WHEN t.buf_cap > 0 THEN t.buf_fill::float / t.buf_cap END) AS wert\nFROM telemetry t\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(t.ts_device)\n  AND t.source = ${source:sqlstring}\n  AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false,
+            "fillOpacity": 10
+          },
+          "decimals": 0,
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 7
+    },
+    {
+      "type": "row",
+      "title": "Verbindung",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "id": 8
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "WLAN-Signalstärke",
+      "description": "wlan_rssi_dbm je Pico; Minimum je Panel-Intervall. Lücke = Snapshot ohne WLAN. Richtwerte: besser als −70 dBm gut, unter −80 dBm unzuverlässig.",
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(t.ts_device, $__interval), coalesce(d.device_name, t.device_id) AS metric, min(t.wlan_rssi_dbm) AS wert\nFROM telemetry t\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(t.ts_device)\n  AND t.source = ${source:sqlstring}\n  AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dBm",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": -80
+              },
+              {
+                "color": "transparent",
+                "value": -70
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 9
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "state-timeline",
+      "title": "MQTT-Zustand",
+      "description": "mqtt_state je Pico aus den tele-Snapshots; bei breiten Zeiträumen der schlechteste Zustand je Panel-Intervall. Aus Sicht des Picos – ein getrennter Pico kann per MQTT nichts melden, dann fehlen die Snapshots (Lücke).",
+      "gridPos": {
+        "x": 12,
+        "y": 22,
+        "w": 12,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(t.ts_device, $__interval), coalesce(d.device_name, t.device_id) AS metric,\n  min(CASE t.mqtt_state WHEN 'CONNECTED' THEN 2 WHEN 'DEGRADED' THEN 1 ELSE 0 END) AS wert\nFROM telemetry t\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(t.ts_device)\n  AND t.source = ${source:sqlstring}\n  AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "2": {
+                  "text": "verbunden",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "eingeschränkt",
+                  "color": "orange",
+                  "index": 1
+                },
+                "0": {
+                  "text": "getrennt",
+                  "color": "red",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0,
+            "spanNulls": 180000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "never",
+        "rowHeight": 0.8,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "id": 10
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "state-timeline",
+      "title": "SD-Zustand",
+      "description": "sd_state je Pico aus den tele-Snapshots; bei breiten Zeiträumen der schlechteste Zustand je Panel-Intervall. Aus Sicht des Picos – ein getrennter Pico kann per MQTT nichts melden, dann fehlen die Snapshots (Lücke).",
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 12,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(t.ts_device, $__interval), coalesce(d.device_name, t.device_id) AS metric,\n  min(CASE t.sd_state WHEN 'CONNECTED' THEN 2 WHEN 'DEGRADED' THEN 1 ELSE 0 END) AS wert\nFROM telemetry t\nLEFT JOIN devices_current d USING (device_id)\nWHERE $__timeFilter(t.ts_device)\n  AND t.source = ${source:sqlstring}\n  AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "2": {
+                  "text": "verbunden",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "eingeschränkt",
+                  "color": "orange",
+                  "index": 1
+                },
+                "0": {
+                  "text": "getrennt",
+                  "color": "red",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0,
+            "spanNulls": 180000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "never",
+        "rowHeight": 0.8,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "id": 11
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "MQTT-Reconnects",
+      "description": "Zuwachs von mqtt_reconnects zwischen zwei Snapshots desselben Boots, summiert je Panel-Intervall. Der Zähler beginnt bei jedem Boot neu; der erste Snapshot eines Boots zählt deshalb nicht mit.",
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(x.ts_device, $__interval), x.name AS metric, sum(x.delta) AS wert\nFROM (\n  SELECT t.ts_device, coalesce(d.device_name, t.device_id) AS name,\n    greatest(t.mqtt_reconnects - lag(t.mqtt_reconnects) OVER (PARTITION BY t.device_id, t.boot_id ORDER BY t.ts_device, t.seq), 0) AS delta\n  FROM telemetry t\n  LEFT JOIN devices_current d USING (device_id)\n  WHERE $__timeFilter(t.ts_device)\n    AND t.source = ${source:sqlstring}\n    AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n) x\nWHERE x.delta IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineInterpolation": "linear",
+            "showPoints": "never",
+            "pointSize": 4,
+            "spanNulls": false,
+            "fillOpacity": 60
+          },
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 12
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "rohdaten"
+      },
+      "type": "timeseries",
+      "title": "Fehlgeschlagene Publishes",
+      "description": "Zuwachs von mqtt_pub_fail zwischen zwei Snapshots desselben Boots, summiert je Panel-Intervall.",
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "rohdaten"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(x.ts_device, $__interval), x.name AS metric, sum(x.delta) AS wert\nFROM (\n  SELECT t.ts_device, coalesce(d.device_name, t.device_id) AS name,\n    greatest(t.mqtt_pub_fail - lag(t.mqtt_pub_fail) OVER (PARTITION BY t.device_id, t.boot_id ORDER BY t.ts_device, t.seq), 0) AS delta\n  FROM telemetry t\n  LEFT JOIN devices_current d USING (device_id)\n  WHERE $__timeFilter(t.ts_device)\n    AND t.source = ${source:sqlstring}\n    AND t.device_id = ANY (ARRAY[${device:sqlstring}]::text[])\n) x\nWHERE x.delta IS NOT NULL\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineInterpolation": "linear",
+            "showPoints": "never",
+            "pointSize": 4,
+            "spanNulls": false,
+            "fillOpacity": 60
+          },
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 13
+    }
+  ]
+}
