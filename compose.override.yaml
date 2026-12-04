@@ -1,0 +1,29 @@
+# Lokale Anpassung für Podman (nicht Teil von ADR 0004):
+# Podman kennt den Docker-Logtreiber "local" nicht. k8s-file ist Podmans Standardtreiber;
+# max-size rotiert wie in compose.yaml (Podman behält dabei nur die aktuelle Datei).
+x-logging-podman: &logging-podman
+  driver: k8s-file
+  options:
+    max-size: "10m"
+
+x-logging-podman-db: &logging-podman-db
+  driver: k8s-file
+  options:
+    max-size: "20m"
+
+services:
+  mosquitto: { logging: *logging-podman }
+  migrate: { logging: *logging-podman }
+  processor: { logging: *logging-podman }
+  # Rootless Podman: Host-UID → Container-UID 10001 (Benutzer pipeline aus dem Dockerfile),
+  # damit sd-importer in die Bind-Mounts data/sd_inbox und data/archive schreiben darf.
+  sd-importer:
+    logging: *logging-podman
+    userns_mode: keep-id:uid=10001,gid=10001
+  cmd-bridge: { logging: *logging-podman }
+  grafana: { logging: *logging-podman }
+  ingestor: { logging: *logging-podman }
+  prometheus: { logging: *logging-podman }
+  chrony: { logging: *logging-podman }
+  db-raw: { logging: *logging-podman-db }
+  db-results: { logging: *logging-podman-db }

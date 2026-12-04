@@ -2375,6 +2375,7 @@ default-groups = ["dev", "notebooks"]
 dependencies = [
     { name = "datenspec" },
     { name = "fastapi" },
+    { name = "ipykernel" },
     { name = "numpy" },
     { name = "openpyxl" },
     { name = "paho-mqtt" },
@@ -2415,6 +2416,7 @@ notebooks = [
 requires-dist = [
     { name = "datenspec", editable = "external/Thesis-Datenspec" },
     { name = "fastapi", specifier = ">=0.143.3" },
+    { name = "ipykernel", specifier = ">=7.3.0" },
     { name = "numpy", specifier = ">=2.5.3" },
     { name = "openpyxl", specifier = ">=3.1.5" },
     { name = "paho-mqtt", specifier = ">=2.1.0" },

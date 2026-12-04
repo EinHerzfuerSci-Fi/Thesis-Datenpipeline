@@ -7,6 +7,7 @@ requires-python = ">=3.14"
 dependencies = [
     "datenspec",
     "fastapi>=0.143.3",
+    "ipykernel>=7.3.0",
     "numpy>=2.5.3",
     "openpyxl>=3.1.5",
     "paho-mqtt>=2.1.0",
