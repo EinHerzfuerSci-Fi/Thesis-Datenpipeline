@@ -197,6 +197,23 @@ Zeilen der Datei verarbeitet sind. Metriken und Panels: Dashboard „Pipeline-Ge
 Abschnitt „SD-Import“. Testdateien erzeugt der Simulator, nur in temporäre Ordner:
 `uv run picosim run sd_power_loss --offline --sd-dir /tmp/sd`.
 
+### Abgleich MQTT ↔ SD (evaluator)
+
+Der Dienst `evaluator` vergleicht alle 4 Stunden (und direkt nach dem Start) jeden Boot,
+zu dem ein abgeschlossener SD-Import dazugekommen ist, mit seinen MQTT-Kopien
+([ADR 0013](docs/adr/0013-abgleich-mqtt-sd.md)). Ob ein Datensatz auf der Karte sein
+müsste, folgt aus `telemetry.sd_state` (Karte gesteckt → erwartet, Wechsel → unsicher,
+Karte fehlt → kein Befund); für Messreihen mit Ende zusätzlich aus `n_data`
+(„auf keinem Weg“). Die Zahlen stehen in der Ergebnis-DB (`source_comparisons`,
+`source_comparison_tables`), die betroffenen Datensätze als Parquet unter
+`data/exports/abgleich/<device_id>/boot_<boot_id>/`. Dashboard „Abgleich MQTT ↔ SD“.
+
+Sofort statt im nächsten Takt:
+
+```bash
+uv run tools/dev.py evaluate
+```
+
 ### Broker: Anmeldung und neue Picos
 
 Ein neuer Pico braucht einen Benutzer am Broker:
@@ -246,7 +263,8 @@ Zugeklappt schläft ein MacBook ohne externen Bildschirm trotzdem.
 | `uv run tools/dev.py build` | Image bauen (mit `datenspec` aus dem Submodul) |
 | `uv run tools/dev.py up` | Passwortdatei des Brokers erzeugen, Stack samt Migration und Pipeline-Diensten starten und warten, bis alles gesund ist; `--infra` nur die Infrastruktur |
 | `uv run tools/dev.py mqtt-users` | Benutzer des Brokers aus `.env` übernehmen, Broker neu starten |
-| `uv run tools/dev.py migrate` | Migrationen der Rohdaten-DB erneut anwenden (`up` tut das schon) |
+| `uv run tools/dev.py migrate` | Migrationen der Rohdaten- und der Ergebnis-DB erneut anwenden (`up` tut das schon) |
+| `uv run tools/dev.py evaluate` | einen Durchlauf des Abgleichs MQTT ↔ SD sofort ausführen |
 | `uv run tools/dev.py down` | alles stoppen, Daten (Volumes) bleiben |
 | `uv run tools/dev.py reset-raw-db` | Rohdaten-DB **mit allen Daten löschen**, neu anlegen und migrieren (mit Rückfrage) |
 | `uv run tools/dev.py rebuild-raw` | Tabellen des processor leeren und aus `raw_messages` neu aufbauen (mit Rückfrage) |

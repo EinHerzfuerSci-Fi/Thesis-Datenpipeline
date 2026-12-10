@@ -236,7 +236,7 @@ Der Auswertungs-Service (`src/pipeline/evaluation/`) fragt periodisch nach Messr
 **Ablauf:**
 
 1. Bei `effective_state` = `finished` bzw. `aborted` (View `runs_current`, §5): erste Auswertung, nur mit den MQTT-Daten. Die Ergebnisse sind sofort in Grafana sichtbar. Wann bei `overdue` ausgewertet wird, ist offen.
-2. Sobald `sd_imported_at` gesetzt ist: zweite Auswertung, inklusive Abgleich MQTT ↔ SD.
+2. Sobald `sd_imported_at` gesetzt ist: zweite Auswertung, inklusive Abgleich MQTT ↔ SD. **(angepasst durch ADR 0013)** Der Abgleich MQTT ↔ SD läuft getrennt davon je Boot statt je Run: Alle 4 Stunden prüft der `evaluator`, welche Boots einen abgeschlossenen SD-Import ohne Ergebnis für ihren Datenstand haben, und vergleicht sie mit allen SD-Kopien des Boots; ob ein Datensatz auf der Karte sein müsste, folgt aus `telemetry.sd_state`, für Messreihen mit Ende zusätzlich aus `n_data`; Zusammenfassung in der Ergebnis-DB, Details als Parquet ([ADR 0013](adr/0013-abgleich-mqtt-sd.md)).
 
 **Inhalte der ersten Auswertungen:**
 
@@ -302,7 +302,7 @@ Eine abgebrochene Messreihe wird trotzdem ausgewertet, ist aber als solche geken
 | | Rohdaten-DB | Ergebnis-DB | Parquet-Archiv |
 |---|---|---|---|
 | **Technik** | PostgreSQL + TimescaleDB | reines PostgreSQL | Parquet-Dateien |
-| **Inhalt** | siehe Tabelle unten | `evaluations`, `run_results`, `source_comparison`, Zeitkorrekturmodelle | Rohdaten und Ergebnisse je Messreihe |
+| **Inhalt** | siehe Tabelle unten | `evaluations`, `run_results`, `source_comparison` (**angepasst durch ADR 0013:** je Boot), Zeitkorrekturmodelle | Rohdaten und Ergebnisse je Messreihe (**angepasst durch ADR 0013:** Details des Abgleichs je Boot) |
 | **Schreiber** | MQTT-Ingestor und SD-Importer (nur `raw_messages`, `imports`, `ingest_events`), Verarbeitung (alles andere); Auswertung nur `clock_corrections` | Auswertungs-Service | Auswertungs-Service |
 | **Besonderheit** | Unveränderlichkeit über Rollenrechte erzwungen, vorerst keine Kompression | Verweise nur über IDs, `JSONB` für flexible Kennwerte | fester Datenstand für Notebooks und Abgabe |
 

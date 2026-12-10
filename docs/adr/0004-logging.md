@@ -200,6 +200,10 @@ log.info("SD-Import abgeschlossen", extra={"status": "complete"})
 | `evaluator` | Auswertung gescheitert | ERROR | `device_id`, `run_id` |
 | `evaluator` | Zeitkorrekturen nachkopiert | INFO | Anzahl |
 | `evaluator` | Boot noch nicht vorhanden, später erneut | DEBUG | |
+| `evaluator` | **(ADR 0013)** Durchlauf des Abgleichs begonnen / fertig | INFO | `analysis`, `pending`, `ok`, `unchanged`, `failed` |
+| `evaluator` | **(ADR 0013)** Boot abgeglichen / schon abgeglichen | INFO | `device_id`, `boot_id`, `import_ids`, Zahlen, `card_basis`, Dauer |
+| `evaluator` | **(ADR 0013)** Abgleich eines Boots gescheitert (steht auch als `error` in der Ergebnis-DB) | ERROR | `device_id`, `boot_id`, `import_ids` |
+| `evaluator` | **(ADR 0013)** Durchlauf gescheitert (außerhalb der Boots) | ERROR | `analysis` |
 | `migrate` | Migration angewendet / fertig | INFO | |
 | `migrate` | Abbruch | CRITICAL | |
 

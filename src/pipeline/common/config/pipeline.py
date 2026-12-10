@@ -112,3 +112,14 @@ CMD_BRIDGE_MQTT_CLIENT_ID = "pipeline-cmd-bridge"
 CMD_MQTT_KEEPALIVE_S = 30
 # So lange wartet ein Publish auf das PUBACK, danach gilt er als fehlgeschlagen.
 CMD_PUBLISH_TIMEOUT_S = 5.0
+
+# --- evaluator (docs/adr/0013-abgleich-mqtt-sd.md, docs/plan-abgleich.md, 8) -----------
+
+# Abstand der Durchläufe; einer läuft zusätzlich direkt nach dem Start (B).
+EVAL_INTERVAL_S = 4 * 3600
+# Ausgaben der Auswertung im Container; muss zum Volume des Dienstes evaluator passen.
+EVAL_EXPORT_DIR = "/data/exports"
+# Unterordner der Details des Abgleichs (D).
+EVAL_COMPARISON_SUBDIR = "abgleich"
+# Länge von source_comparisons.error; längere Meldungen werden gekürzt.
+EVAL_ERROR_MAX_LEN = 500

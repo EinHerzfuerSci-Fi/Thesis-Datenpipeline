@@ -155,9 +155,10 @@ Prometheus setzt selbst `job` und `instance` (z. B. `processor:8000`). Die Stand
 
 | Metrik | Typ | Labels | Zweck |
 |---|---|---|---|
-| `pipeline_evaluation_runs_total` | Counter | `result` (`ok`, `error`) | Auswertungen |
-| `pipeline_evaluation_duration_seconds` | Histogram | – | pro Auswertung |
-| `pipeline_evaluation_pending` | Gauge | – | beendete Messreihen ohne Auswertung für den aktuellen Datenstand |
+| `pipeline_evaluation_runs_total` | Counter | `result` (`ok`, `error`); **(angepasst durch ADR 0013)** zusätzlich `analysis` | Auswertungen |
+| `pipeline_evaluation_duration_seconds` | Histogram | – ; **(angepasst durch ADR 0013)** `analysis` | pro Auswertung (beim Abgleich: je Boot) |
+| `pipeline_evaluation_pending` | Gauge | – ; **(angepasst durch ADR 0013)** `analysis` | beendete Messreihen ohne Auswertung für den aktuellen Datenstand; beim Abgleich: Boots mit abgeschlossenem SD-Import ohne Ergebnis für ihren Datenstand |
+| `pipeline_evaluation_last_cycle_timestamp_seconds` (**ADR 0013**) | Gauge | – | Ende des letzten vollständigen Durchlaufs, vor dem ersten der Start; Alarm „Abgleich MQTT/SD läuft nicht“ ab 9 h |
 | `pipeline_clock_corrections_copied_total` | Counter | – | nachkopierte Zeitkorrekturen |
 
 ---

@@ -489,3 +489,42 @@ groups:
           summary: "Älteste unbestätigte MQTT-Nachricht ist älter als 60 s (Writer hängt oder DB weg)."
         labels:
           bereich: "pipeline"
+      - uid: "abgleich-durchlauf-alt"
+        title: "Abgleich MQTT/SD läuft nicht"
+        condition: "C"
+        data:
+          - refId: "A"
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "prometheus"
+            model:
+              refId: "A"
+              expr: "time() - max(pipeline_evaluation_last_cycle_timestamp_seconds)"
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: "C"
+            datasourceUid: "__expr__"
+            model:
+              refId: "C"
+              type: "threshold"
+              expression: "A"
+              datasource:
+                type: "__expr__"
+                uid: "__expr__"
+              conditions:
+                - evaluator:
+                    type: "gt"
+                    params:
+                      - 32400
+        dashboardUid: "abgleich-mqtt-sd"
+        panelId: 2
+        noDataState: "OK"
+        execErrState: "Error"
+        for: "5m"
+        annotations:
+          summary: "Letzter vollständiger Durchlauf des evaluator (vor dem ersten: sein Start) ist älter als 9 h (Takt 4 h, ADR 0013); evaluator-Log prüfen."
+        labels:
+          bereich: "pipeline"

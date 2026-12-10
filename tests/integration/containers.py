@@ -13,14 +13,17 @@ from typing import Any, LiteralString
 import psycopg
 from pydantic import SecretStr
 
-from pipeline.common.config.db import RawDbSettings
+from pipeline.common.config.db import DbSettings, RawDbSettings, ResultsDbSettings
 from pipeline.common.config.network import NetworkSettings
 from pipeline.common.db import connect
 
 REPO = Path(__file__).resolve().parents[2]
 TIMESCALE_IMAGE = "timescale/timescaledb:2.30.1-pg18"
+# Wie db-results in compose.yaml.
+POSTGRES_IMAGE = "postgres:18"
 MOSQUITTO_IMAGE = "eclipse-mosquitto:2.1.2-alpine"
 DB_NAME = "rohdaten"
+RESULTS_DB_NAME = "ergebnisse"
 SUPERUSER = "pipeline"
 
 
@@ -84,7 +87,34 @@ class RawDb:
         return row[0] if row else None
 
 
-def wait_for_db(network: NetworkSettings, settings: RawDbSettings) -> None:
+@dataclass(frozen=True)
+class ResultsDb:
+    host: str
+    port: int
+    container: Any
+
+    def network(self) -> NetworkSettings:
+        return NetworkSettings(results_db_host=self.host, results_db_port=self.port)
+
+    def settings(self, role: str) -> ResultsDbSettings:
+        return ResultsDbSettings(
+            name=RESULTS_DB_NAME, user=role, password=SecretStr(password(role))
+        )
+
+    def connect(self, role: str = "migrator", **kwargs: Any) -> psycopg.Connection:
+        return connect(self.network(), self.settings(role), autocommit=True, **kwargs)
+
+    def env(self, role: str) -> dict[str, str]:
+        return {
+            "RESULTS_DB_HOST": self.host,
+            "RESULTS_DB_PORT": str(self.port),
+            "RESULTS_DB_NAME": RESULTS_DB_NAME,
+            "RESULTS_DB_USER": role,
+            "RESULTS_DB_PASSWORD": password(role),
+        }
+
+
+def wait_for_db(network: NetworkSettings, settings: DbSettings) -> None:
     deadline = time.monotonic() + 60
     while True:
         try:

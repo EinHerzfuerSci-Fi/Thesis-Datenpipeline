@@ -204,8 +204,28 @@ def mqtt_users() -> None:
 
 @app.command()
 def migrate() -> None:
-    """Migrationen der Rohdaten-DB im Container anwenden."""
+    """Migrationen der Rohdaten- und der Ergebnis-DB im Container anwenden."""
     compose("--profile", "pipeline", "run", "--rm", "migrate")
+    compose("--profile", "pipeline", "run", "--rm", "migrate-results")
+
+
+@app.command()
+def evaluate() -> None:
+    """Einen Durchlauf des evaluator sofort ausführen (Abgleich MQTT ↔ SD, ADR 0013).
+
+    Läuft im Container wie der Dienst, mit dessen Rollen; der Dienst selbst wartet
+    weiter auf seinen nächsten Durchlauf.
+    """
+    compose(
+        *PIPELINE_PROFILE,
+        "run",
+        "--rm",
+        "evaluator",
+        "python",
+        "-m",
+        "pipeline.evaluation",
+        "once",
+    )
 
 
 @app.command()

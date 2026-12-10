@@ -24,12 +24,11 @@ x-pipeline-env: &pipeline-env
   RAW_DB_HOST: db-raw
   RAW_DB_PORT: 5432
   RAW_DB_NAME: ${RAW_DB_NAME:?in .env setzen}
-  # Rollen der Ergebnis-DB folgen mit ihrem Entwurf; bis dahin der Superuser.
+  # Ergebnis-DB: Adresse und Name; die Rolle setzt nur der Dienst, der sie braucht
+  # (evaluator, ADR 0013).
   RESULTS_DB_HOST: db-results
   RESULTS_DB_PORT: 5432
   RESULTS_DB_NAME: ${RESULTS_DB_NAME:?in .env setzen}
-  RESULTS_DB_USER: ${RESULTS_DB_USER:?in .env setzen}
-  RESULTS_DB_PASSWORD: ${RESULTS_DB_PASSWORD:?in .env setzen}
   METRICS_PORT: 8000
 
 # Gesundheit der dauerhaft laufenden Pipeline-Dienste: Antwortet der Metrik-Endpunkt?
@@ -66,6 +65,8 @@ x-pipeline: &pipeline
     db-results:
       condition: service_healthy
     migrate:
+      condition: service_completed_successfully
+    migrate-results:
       condition: service_completed_successfully
 
 services:
@@ -182,8 +183,9 @@ services:
       RAW_DB_USER: grafana_ro
       RAW_DB_PASSWORD: ${RAW_DB_GRAFANA_RO_PASSWORD:?in .env setzen}
       RESULTS_DB_NAME: ${RESULTS_DB_NAME}
-      RESULTS_DB_USER: ${RESULTS_DB_USER}
-      RESULTS_DB_PASSWORD: ${RESULTS_DB_PASSWORD}
+      # Nur lesend; die Rolle legt der Service migrate-results an (ADR 0013).
+      RESULTS_DB_USER: grafana_ro
+      RESULTS_DB_PASSWORD: ${RESULTS_DB_GRAFANA_RO_PASSWORD:?in .env setzen}
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
@@ -236,6 +238,25 @@ services:
       db-raw:
         condition: service_healthy
 
+  migrate-results:
+    <<: *pipeline
+    # Wie migrate, für die Ergebnis-DB (Rollen und Tabellen aus db/results/, ADR 0013).
+    restart: "no"
+    command: ["python", "-m", "pipeline.migrate", "results"]
+    environment:
+      MIGRATIONS_DIR: /app/db
+      RESULTS_DB_HOST: db-results
+      RESULTS_DB_PORT: 5432
+      RESULTS_DB_NAME: ${RESULTS_DB_NAME:?in .env setzen}
+      RESULTS_DB_USER: ${RESULTS_DB_USER:?in .env setzen}
+      RESULTS_DB_PASSWORD: ${RESULTS_DB_PASSWORD:?in .env setzen}
+      RESULTS_DB_MIGRATOR_PASSWORD: ${RESULTS_DB_MIGRATOR_PASSWORD:?in .env setzen}
+      RESULTS_DB_EVALUATOR_PASSWORD: ${RESULTS_DB_EVALUATOR_PASSWORD:?in .env setzen}
+      RESULTS_DB_GRAFANA_RO_PASSWORD: ${RESULTS_DB_GRAFANA_RO_PASSWORD:?in .env setzen}
+    depends_on:
+      db-results:
+        condition: service_healthy
+
   ingestor:
     <<: *pipeline
     command: ["python", "-m", "pipeline.ingest_mqtt"]
@@ -262,9 +283,21 @@ services:
       - ./data/sd_inbox:/data/sd_inbox:z
       - ./data/archive:/data/archive:z
 
-  # evaluator (pipeline.evaluation, Rolle evaluator, Volume data/exports) folgt mit seiner
-  # Umsetzung (docs/architecture.md). Ohne __main__ im Paket stürzte er beim Start ab und
-  # hielte `up --wait` auf.
+  evaluator:
+    <<: *pipeline
+    # Abgleich MQTT ↔ SD alle 4 Stunden (docs/adr/0013-abgleich-mqtt-sd.md). Liest die
+    # Rohdaten-DB als evaluator, schreibt die Ergebnis-DB als evaluator und die Details
+    # nach data/exports. `uv run tools/dev.py evaluate` startet einen Durchlauf von Hand.
+    command: ["python", "-m", "pipeline.evaluation", "serve"]
+    healthcheck: *healthcheck-metrics
+    environment:
+      <<: *pipeline-env
+      RAW_DB_USER: evaluator
+      RAW_DB_PASSWORD: ${RAW_DB_EVALUATOR_PASSWORD:?in .env setzen}
+      RESULTS_DB_USER: evaluator
+      RESULTS_DB_PASSWORD: ${RESULTS_DB_EVALUATOR_PASSWORD:?in .env setzen}
+    volumes:
+      - ./data/exports:/data/exports:z
 
   processor:
     <<: *pipeline

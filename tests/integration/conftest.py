@@ -1,6 +1,7 @@
 """Fixtures für Integrationstests gegen echte Container (Marker ``integration``).
 
 - ``raw_db``: TimescaleDB mit den Migrationen aus ``db/raw/``, vor jedem Test geleert
+- ``results_db``: PostgreSQL mit den Migrationen aus ``db/results/``, vor jedem Test geleert
 - ``broker``: Mosquitto mit ``infra/mosquitto/``, pro Test neu und auf festem Port
 """
 
@@ -12,11 +13,14 @@ import pytest
 from containers import (
     DB_NAME,
     MQTT_PASSWORDS,
+    POSTGRES_IMAGE,
     REPO,
+    RESULTS_DB_NAME,
     SUPERUSER,
     TIMESCALE_IMAGE,
     Broker,
     RawDb,
+    ResultsDb,
     free_port,
     password,
     start_broker,
@@ -26,14 +30,19 @@ from containers import (
 from pydantic import SecretStr
 from services import Service, launch
 
-from pipeline.common.config.db import RawDbSettings
+from pipeline.common.config.db import RawDbSettings, ResultsDbSettings
 from pipeline.common.mqtt_auth import (
     SERVICE_USERS,
     hash_password_file,
     password_var,
     users_from_env,
 )
-from pipeline.migrate import MigrateRawDbSettings, apply_migrations, bootstrap
+from pipeline.migrate import (
+    MigrateRawDbSettings,
+    MigrateResultsDbSettings,
+    apply_migrations,
+    bootstrap,
+)
 
 
 @pytest.fixture(scope="session")
@@ -92,6 +101,51 @@ def raw_db(raw_db_session: RawDb) -> RawDb:
     with raw_db_session.connect() as conn:
         conn.execute(TRUNCATE_ALL)
     return raw_db_session
+
+
+@pytest.fixture(scope="session")
+def results_db_session() -> Iterator[ResultsDb]:
+    from testcontainers.core.container import DockerContainer
+
+    port = free_port()
+    container = (
+        DockerContainer(POSTGRES_IMAGE)
+        .with_env("POSTGRES_DB", RESULTS_DB_NAME)
+        .with_env("POSTGRES_USER", SUPERUSER)
+        .with_env("POSTGRES_PASSWORD", password(SUPERUSER))
+        .with_bind_ports(5432, port)
+    )
+    with container:
+        db = ResultsDb("127.0.0.1", port, container)
+        network = db.network()
+        superuser = ResultsDbSettings(
+            name=RESULTS_DB_NAME, user=SUPERUSER, password=SecretStr(password(SUPERUSER))
+        )
+        wait_for_db(network, superuser)
+        time.sleep(1)
+        wait_for_db(network, superuser)
+        settings = MigrateResultsDbSettings(
+            name=RESULTS_DB_NAME,
+            user=SUPERUSER,
+            password=SecretStr(password(SUPERUSER)),
+            migrator_password=SecretStr(password("migrator")),
+            evaluator_password=SecretStr(password("evaluator")),
+            grafana_ro_password=SecretStr(password("grafana_ro")),
+        )
+        db_dir = REPO / "db" / "results"
+        bootstrap(network, settings, db_dir)
+        apply_migrations(network, settings, db_dir)
+        yield db
+
+
+@pytest.fixture
+def results_db(results_db_session: ResultsDb) -> ResultsDb:
+    """Ergebnis-DB, vor jedem Test geleert; die Sequenz beginnt wieder bei 1."""
+    with results_db_session.connect() as conn:
+        conn.execute(
+            "TRUNCATE source_comparison_tables, source_comparisons RESTART IDENTITY"
+        )
+    return results_db_session
 
 
 @pytest.fixture

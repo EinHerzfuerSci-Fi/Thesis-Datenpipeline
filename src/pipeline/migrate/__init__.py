@@ -85,10 +85,21 @@ class MigrateRawDbSettings(MigrateDbSettings, RawDbSettings):
 
 
 class MigrateResultsDbSettings(MigrateDbSettings, ResultsDbSettings):
-    # Rollen der Ergebnis-DB folgen mit ihrem Entwurf.
+    """Rollen der Ergebnis-DB (``db/results/bootstrap.sql``, ADR 0013)."""
+
     model_config = SettingsConfigDict(
         env_prefix="RESULTS_DB_", env_file=".env", extra="ignore"
     )
+
+    evaluator_password: Password
+    grafana_ro_password: Password
+
+    def role_passwords(self) -> dict[str, SecretStr]:
+        return {
+            "migrator": self.migrator_password,
+            "evaluator": self.evaluator_password,
+            "grafana_ro": self.grafana_ro_password,
+        }
 
 
 def bootstrap(
