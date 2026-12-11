@@ -106,3 +106,22 @@ def compare_counts(
         TableCheck(name, restored.get(name), None if live is None else live.get(name))
         for name in names
     ]
+
+
+def snapshot_mismatches(expected: dict[str, int], restored: dict[str, int]) -> list[str]:
+    """Abweichungen der Zeilen je Tabelle zwischen ``snapshot.json`` und eingespielter DB.
+
+    Anders als beim Wiederherstellungstest zählt hier jede Abweichung: Zwischen
+    ``pg_restore`` und der Prüfung schreibt kein Dienst (die Rollen haben noch kein
+    Passwort), also muss die DB genau dem Snapshot entsprechen.
+    """
+    problems: list[str] = []
+    for name in sorted(expected.keys() | restored.keys()):
+        want, got = expected.get(name), restored.get(name)
+        if want is None:
+            problems.append(f"{name}: nicht im Snapshot, eingespielt {got}")
+        elif got is None:
+            problems.append(f"{name}: fehlt nach dem Einspielen (Snapshot {want})")
+        elif want != got:
+            problems.append(f"{name}: Snapshot {want}, eingespielt {got}")
+    return problems

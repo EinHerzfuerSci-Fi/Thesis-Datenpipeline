@@ -24,6 +24,7 @@ from pipeline.common.dumps import (
     latest_dump,
     prune_dumps,
     prune_stale_tmp,
+    snapshot_mismatches,
     tmp_path,
 )
 from pipeline.common.mqtt_auth import (
@@ -52,6 +53,11 @@ DUMP_DIR = Path.home() / "Backups" / "thesis-datenpipeline" / "dumps"
 DUMP_SERVICES = ("db-raw", "db-results")
 # borgmatic-Konfiguration je Repo, nur auf dem Host (ADR 0008, K).
 BORGMATIC_DIR = Path.home() / ".config" / "borgmatic" / "thesis"
+# Stand der Rohdaten-DB im Repo, damit sich Auswertungen nachvollziehen lassen (README,
+# „Snapshot der Rohdaten-DB“). Eine Datei, die jeder neue Snapshot überschreibt.
+SNAPSHOT_DIR = ROOT / "db" / "raw" / "snapshot"
+SNAPSHOT_DUMP = SNAPSHOT_DIR / "db-raw.dump"
+SNAPSHOT_INFO = SNAPSHOT_DIR / "snapshot.json"
 
 app = typer.Typer(
     add_completion=False,
@@ -242,18 +248,46 @@ def down() -> None:
 @app.command("reset-raw-db")
 def reset_raw_db(
     yes: Annotated[bool, typer.Option("--yes", help="ohne Rückfrage")] = False,
+    from_snapshot: Annotated[
+        bool,
+        typer.Option(
+            "--from-snapshot",
+            help="vor der Migration den Snapshot aus db/raw/snapshot/ einspielen",
+        ),
+    ] = False,
 ) -> None:
-    """Rohdaten-DB samt Volume löschen, neu starten und migrieren. LÖSCHT ALLE ROHDATEN."""
+    """Rohdaten-DB samt Volume löschen, neu starten und migrieren. LÖSCHT ALLE ROHDATEN.
+
+    Mit --from-snapshot danach den Snapshot im Repo einspielen und gegen dessen
+    snapshot.json prüfen; neuere Migrationen wendet ``migrate`` anschließend an.
+    """
+    if from_snapshot and not SNAPSHOT_DUMP.exists():
+        typer.echo(f"Kein Snapshot: {SNAPSHOT_DUMP.relative_to(ROOT)} fehlt.", err=True)
+        raise typer.Exit(1)
     if not yes:
+        then = (
+            f"und spielt danach {SNAPSHOT_DUMP.relative_to(ROOT).as_posix()} ein"
+            if from_snapshot
+            else "und legt sie leer neu an"
+        )
         typer.confirm(
-            "Löscht db-raw mit allen Daten (raw_messages, Datentabellen, …). Fortfahren?",
+            f"Löscht db-raw mit allen Daten (raw_messages, Datentabellen, …) {then}. "
+            "Fortfahren?",
             abort=True,
         )
     # Nicht `down -v db-raw`: down ohne Profil kann das Netz entfernen, und die
     # gestoppten Pipeline-Container starten danach nicht mehr („network not found“).
     compose("rm", "--stop", "--force", "db-raw")
-    run("docker", "volume", "rm", f"{PROJECT}_db-raw-data")
+    volume = f"{PROJECT}_db-raw-data"
+    # Nach einem frischen Klonen gibt es das Volume noch nicht.
+    exists = subprocess.run(
+        ["docker", "volume", "inspect", volume], capture_output=True, check=False
+    )
+    if exists.returncode == 0:
+        run("docker", "volume", "rm", volume)
     compose("up", "-d", "--wait", "db-raw")
+    if from_snapshot:
+        load_snapshot()
     migrate()
 
 
@@ -569,33 +603,42 @@ class RestoreContainer:
         raise DumpError(msg)
 
 
+def restore_into(box: RestoreContainer, dump: Path) -> tuple[bool, bool]:
+    """Dump in die DB ``RESTORE_DB`` des Wegwerf-Containers einspielen.
+
+    Gibt ``(ok, timescale)`` zurück: ob pg_restore ohne Fehler lief, und ob das Image
+    TimescaleDB hat.
+    """
+    box.sql(f"create database {RESTORE_DB}", db="postgres")
+    timescale = bool(
+        box.sql("select 1 from pg_available_extensions where name = 'timescaledb'")
+    )
+    if timescale:
+        # ADR 0008, I: vor pg_restore anhalten, danach wieder einschalten.
+        box.sql("create extension if not exists timescaledb")
+        box.sql("select timescaledb_pre_restore()")
+    result = box.exec(
+        "pg_restore", "-d", RESTORE_DB, "--no-owner", "--no-privileges", stdin=dump
+    )
+    if timescale:
+        box.sql("select timescaledb_post_restore()")
+    messages = result.stderr.strip()
+    if result.returncode != 0 or "error" in messages:
+        typer.echo(f"pg_restore: Exit {result.returncode}\n{messages}", err=True)
+        return False, timescale
+    if messages:
+        typer.echo(messages, err=True)
+    return True, timescale
+
+
 def restore_dump(service: str, dump: Path) -> bool:
     """Dump in einen Wegwerf-Container einspielen und mit der live-DB vergleichen.
 
     Gibt ``True`` zurück, wenn kein harter Fehler auftrat (siehe ``TableCheck.problem``).
     """
     typer.echo(f"\n{service}: {dump.name} ({dump.stat().st_size / 1e6:.1f} MB)", err=True)
-    ok = True
     with RestoreContainer(service) as box:
-        box.sql(f"create database {RESTORE_DB}", db="postgres")
-        timescale = bool(
-            box.sql("select 1 from pg_available_extensions where name = 'timescaledb'")
-        )
-        if timescale:
-            # ADR 0008, I: vor pg_restore anhalten, danach wieder einschalten.
-            box.sql("create extension if not exists timescaledb")
-            box.sql("select timescaledb_pre_restore()")
-        result = box.exec(
-            "pg_restore", "-d", RESTORE_DB, "--no-owner", "--no-privileges", stdin=dump
-        )
-        if timescale:
-            box.sql("select timescaledb_post_restore()")
-        messages = result.stderr.strip()
-        if result.returncode != 0 or "error" in messages:
-            ok = False
-            typer.echo(f"pg_restore: Exit {result.returncode}\n{messages}", err=True)
-        elif messages:
-            typer.echo(messages, err=True)
+        ok, timescale = restore_into(box, dump)
         restored = parse_counts(box.sql(COUNT_ROWS_SQL))
         hypertables = int(box.sql(HYPERTABLES_SQL) or 0) if timescale else 0
 
@@ -681,6 +724,169 @@ def restore_test(
         )
         raise typer.Exit(1)
     typer.echo("\nWiederherstellungstest bestanden.", err=True)
+
+
+def raw_exec(
+    shell: str, *args: str, stdin: Path | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    """Befehl in db-raw als Superuser; ``shell`` sieht ``$POSTGRES_USER``/``$POSTGRES_DB``.
+
+    Bricht mit Exit 1 ab, wenn der Befehl fehlschlägt, und gibt dessen Fehlertext aus.
+    """
+    command = (
+        "docker",
+        "compose",
+        "exec",
+        "-T",
+        "db-raw",
+        "sh",
+        "-c",
+        shell,
+        "sh",
+        *args,
+    )
+    if stdin is None:
+        result = subprocess.run(
+            command,
+            cwd=ROOT,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+        )
+    else:
+        with stdin.open("rb") as source:
+            result = subprocess.run(
+                command, cwd=ROOT, stdin=source, capture_output=True, check=False
+            )
+    if result.returncode != 0:
+        typer.echo(result.stderr.decode(errors="replace").strip(), err=True)
+        raise typer.Exit(1)
+    return result
+
+
+def raw_sql(sql: str) -> str:
+    """Abfrage in db-raw als Superuser; Ausgabe unformatiert (``psql -At``)."""
+    psql = 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -Atc "$1"'
+    return raw_exec(psql, sql).stdout.decode()
+
+
+def load_snapshot() -> None:
+    """Snapshot aus dem Repo in die frisch angelegte, leere db-raw einspielen.
+
+    Reihenfolge: Rollen aus bootstrap.sql (der Dump nennt sie als Eigentümer und in
+    GRANTs, enthält sie aber nicht), dann pg_restore mit Eigentümern und Rechten
+    zwischen ``timescaledb_pre_restore()`` und ``…post_restore()`` (ADR 0008, I), dann
+    Zeilen je Tabelle gegen snapshot.json. Die Passwörter der Rollen setzt erst das
+    folgende ``migrate``; bis dahin kann sich kein Dienst anmelden und schreiben.
+    """
+    info = json.loads(SNAPSHOT_INFO.read_text(encoding="utf-8"))
+    typer.echo(
+        f"Snapshot vom {info['created_at']} (Git {info['git_commit']}, "
+        f"{SNAPSHOT_DUMP.stat().st_size / 1e6:.1f} MB) einspielen",
+        err=True,
+    )
+    psql = 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -q'
+    raw_exec(psql, stdin=ROOT / "db" / "raw" / "bootstrap.sql")
+    raw_sql("select timescaledb_pre_restore()")
+    restore = 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --exit-on-error'
+    typer.echo(f"> docker compose exec -T db-raw {restore} < {SNAPSHOT_DUMP}", err=True)
+    try:
+        result = raw_exec(restore, stdin=SNAPSHOT_DUMP)
+    finally:
+        raw_sql("select timescaledb_post_restore()")
+    if messages := result.stderr.decode(errors="replace").strip():
+        typer.echo(messages, err=True)
+
+    restored = parse_counts(raw_sql(COUNT_ROWS_SQL))
+    problems = snapshot_mismatches(info["tables"], restored)
+    hypertables = int(raw_sql(HYPERTABLES_SQL) or 0)
+    if hypertables != info["hypertables"]:
+        problems.append(f"Hypertables: Snapshot {info['hypertables']}, {hypertables}")
+    if problems:
+        typer.echo("Eingespielte DB weicht vom Snapshot ab:", err=True)
+        for problem in problems:
+            typer.echo(f"  {problem}", err=True)
+        raise typer.Exit(1)
+    typer.echo(
+        f"Snapshot eingespielt: {len(restored)} Tabellen, "
+        f"{sum(restored.values())} Zeilen, {hypertables} Hypertables wie in "
+        f"{SNAPSHOT_INFO.name}",
+        err=True,
+    )
+
+
+@app.command("snapshot-raw")
+def snapshot_raw() -> None:
+    """Aktuellen Stand der Rohdaten-DB als Snapshot ins Repo schreiben (db/raw/snapshot/).
+
+    ``pg_dump -Fc`` der laufenden DB nach db-raw.dump, ersetzt den bisherigen Snapshot
+    (ältere Stände stehen in der Git-Historie). Der Dump wird zur Probe in einen
+    Wegwerf-Container eingespielt; was dort ankommt (Zeilen je Tabelle, Hypertables,
+    letzte Migration) steht mit Zeitpunkt, Git-Stand und Versionen in snapshot.json.
+    Danach beide Dateien committen. Setzt eine laufende Rohdaten-DB voraus (`up`).
+    """
+    if live_query("db-raw", "select 1") is None:
+        typer.echo("db-raw läuft nicht; vorher `uv run tools/dev.py up`.", err=True)
+        raise typer.Exit(1)
+    SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = tmp_path(SNAPSHOT_DUMP, os.getpid())
+    # Komprimiert (Standard von -Fc): Im Repo zählt die Größe, nicht Borgs Deduplizierung.
+    dump = 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc'
+    typer.echo(f"> docker compose exec -T db-raw {dump} > {SNAPSHOT_DUMP}", err=True)
+    created_at = datetime.now(UTC)
+    with tmp.open("wb") as out:
+        result = subprocess.run(
+            ("docker", "compose", "exec", "-T", "db-raw", "sh", "-c", dump),
+            cwd=ROOT,
+            stdout=out,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    stderr = result.stderr.decode(errors="replace").strip()
+    if result.returncode != 0 or tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
+        typer.echo(f"pg_dump: Exit {result.returncode}: {stderr or 'leer'}", err=True)
+        raise typer.Exit(1)
+    if stderr:
+        typer.echo(stderr, err=True)
+
+    # Zahlen aus der Probe statt aus der live-DB: Dort schreiben Ingestor und processor
+    # weiter, der Dump ist aber der Stand eines Zeitpunkts.
+    with RestoreContainer("db-raw") as box:
+        ok, _ = restore_into(box, tmp)
+        if not ok:
+            tmp.unlink(missing_ok=True)
+            typer.echo("Probe fehlgeschlagen; bisheriger Snapshot bleibt.", err=True)
+            raise typer.Exit(1)
+        tables = parse_counts(box.sql(COUNT_ROWS_SQL))
+        hypertables = int(box.sql(HYPERTABLES_SQL) or 0)
+        migration = box.sql("select max(filename) from schema_migrations").strip()
+        versions = box.sql(
+            "select current_setting('server_version') || '|' || extversion "
+            "from pg_extension where extname = 'timescaledb'"
+        ).strip()
+        image = box.image
+    postgres, _, timescaledb = versions.partition("|")
+    info = {
+        "created_at": created_at.isoformat(timespec="seconds"),
+        "git_commit": git_commit(),
+        "image": image,
+        "postgres": postgres,
+        "timescaledb": timescaledb,
+        "last_migration": migration,
+        "hypertables": hypertables,
+        "rows_total": sum(tables.values()),
+        "tables": tables,
+    }
+    tmp.replace(SNAPSHOT_DUMP)
+    SNAPSHOT_INFO.write_text(
+        json.dumps(info, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    typer.echo(
+        f"{SNAPSHOT_DUMP.relative_to(ROOT)}: {SNAPSHOT_DUMP.stat().st_size / 1e6:.1f} MB, "
+        f"{len(tables)} Tabellen, {info['rows_total']} Zeilen; jetzt committen.",
+        err=True,
+    )
 
 
 @app.command()

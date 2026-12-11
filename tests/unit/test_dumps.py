@@ -11,6 +11,7 @@ from pipeline.common.dumps import (
     latest_dump,
     prune_dumps,
     prune_stale_tmp,
+    snapshot_mismatches,
     tmp_path,
 )
 
@@ -118,3 +119,18 @@ def test_compare_without_live():
     checks = compare_counts({"a": 0, "b": 2}, None)
     assert checks == [TableCheck("a", 0, None), TableCheck("b", 2, None)]
     assert not any(c.problem or c.differs for c in checks)
+
+
+def test_snapshot_matches_exactly():
+    counts = {"public.raw_messages": 10, "public.runs": 0}
+    assert snapshot_mismatches(counts, dict(counts)) == []
+
+
+def test_snapshot_reports_every_difference():
+    expected = {"public.a": 1, "public.b": 2}
+    restored = {"public.b": 3, "public.c": 0}
+    assert snapshot_mismatches(expected, restored) == [
+        "public.a: fehlt nach dem Einspielen (Snapshot 1)",
+        "public.b: Snapshot 2, eingespielt 3",
+        "public.c: nicht im Snapshot, eingespielt 0",
+    ]

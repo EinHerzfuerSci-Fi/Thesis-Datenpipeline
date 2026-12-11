@@ -101,6 +101,56 @@ found“ nicht mehr starten.
 | MQTT-Broker | `localhost:1883` |
 | Zeitserver (NTP) | UDP `123`, für die Picos über die IP des Hosts im Messnetz |
 
+### Snapshot der Rohdaten-DB (Reproduzierbarkeit)
+
+Damit sich die Auswertungen (z. B. die Notebooks unter `notebooks/`) mit genau den Daten
+nachvollziehen lassen, auf denen sie beruhen, liegt der Stand der Rohdaten-DB im Repo:
+
+| Datei | Inhalt |
+|---|---|
+| `db/raw/snapshot/db-raw.dump` | `pg_dump -Fc` (komprimiert) der ganzen Rohdaten-DB: `raw_messages`, alle daraus abgeleiteten Tabellen (Messwerte, Läufe, Boots, …), Notizen, Tags und `schema_migrations` |
+| `db/raw/snapshot/snapshot.json` | Zeitpunkt, Git-Stand, Image samt PostgreSQL- und TimescaleDB-Version, letzte Migration, Zahl der Hypertables und Zeilen je Tabelle |
+
+Es gibt immer nur **einen** Snapshot; ältere Stände stehen in der Git-Historie. Wer einen
+bestimmten Commit auscheckt, bekommt also den Datenstand, mit dem dort gearbeitet wurde.
+Die Ergebnis-DB ist nicht enthalten: Der evaluator rechnet sie aus der Rohdaten-DB neu.
+
+**Datenbank aus dem Snapshot aufsetzen** (frischer Klon oder bestehende Installation):
+
+```bash
+uv run tools/dev.py build
+uv run tools/dev.py reset-raw-db --from-snapshot
+uv run tools/dev.py up
+```
+
+`reset-raw-db --from-snapshot` **löscht eine vorhandene Rohdaten-DB samt Volume** (mit
+Rückfrage, `--yes` ohne), startet `db-raw` leer und spielt den Snapshot ein: erst die
+Rollen aus `db/raw/bootstrap.sql`, dann `pg_restore` zwischen
+`timescaledb_pre_restore()` und `timescaledb_post_restore()`. Danach vergleicht es die
+Zeilen je Tabelle und die Hypertables mit `snapshot.json` und bricht bei jeder Abweichung
+mit Exit 1 ab. Zum Schluss setzt `migrate` die Passwörter der Rollen aus `.env` und
+wendet Migrationen an, die neuer sind als der Snapshot. Bis dahin kann sich kein Dienst
+anmelden, also schreibt auch keiner in die halb eingespielte DB.
+
+Voraussetzung ist dasselbe Image wie beim Erstellen (`image` in `snapshot.json`):
+`pg_restore` einer TimescaleDB-Datenbank verlangt die gleiche Version der Extension.
+`compose.yaml` legt die Version fest; wer sie anhebt, sollte danach einen neuen Snapshot
+erstellen.
+
+**Snapshot aktualisieren**, bei laufender DB:
+
+```bash
+uv run tools/dev.py snapshot-raw
+git add db/raw/snapshot
+git commit -m "data: Snapshot der Rohdaten-DB"
+```
+
+`snapshot-raw` überschreibt beide Dateien. Zur Probe spielt es den Dump vorher in einen
+Wegwerf-Container ein; die Zahlen in `snapshot.json` stammen aus dieser Probe und nicht
+aus der laufenden DB, in die Ingestor und processor weiter schreiben. Schlägt die Probe
+fehl, bleibt der bisherige Snapshot liegen. Für einen sauberen Git-Stand in
+`snapshot.json` (ohne `-dirty`) vorher den Code committen.
+
 ### MQTT-Ingestor
 
 Speichert jede Nachricht unter `thesis/#` unverändert in `raw_messages` und bestätigt sie
@@ -266,11 +316,14 @@ Zugeklappt schläft ein MacBook ohne externen Bildschirm trotzdem.
 | `uv run tools/dev.py migrate` | Migrationen der Rohdaten- und der Ergebnis-DB erneut anwenden (`up` tut das schon) |
 | `uv run tools/dev.py evaluate` | einen Durchlauf des Abgleichs MQTT ↔ SD sofort ausführen |
 | `uv run tools/dev.py down` | alles stoppen, Daten (Volumes) bleiben |
-| `uv run tools/dev.py reset-raw-db` | Rohdaten-DB **mit allen Daten löschen**, neu anlegen und migrieren (mit Rückfrage) |
+| `uv run tools/dev.py reset-raw-db` | Rohdaten-DB **mit allen Daten löschen**, neu anlegen und migrieren (mit Rückfrage); `--from-snapshot` spielt dabei den Snapshot aus dem Repo ein |
+| `uv run tools/dev.py snapshot-raw` | aktuellen Stand der Rohdaten-DB als Snapshot nach `db/raw/snapshot/` schreiben (danach committen) |
 | `uv run tools/dev.py rebuild-raw` | Tabellen des processor leeren und aus `raw_messages` neu aufbauen (mit Rückfrage) |
 | `uv run tools/dev.py sd-import <pfad>…` | SD-Dateien oder Ordner direkt importieren (nur lesend eingebunden), eine Zeile je Datei |
 | `uv run tools/dev.py check` | Lint, Format, Typen und Unit-Tests |
-| `uv run tools/dev.py backup` / `restore` | noch nicht umgesetzt |
+| `uv run tools/dev.py backup` | beide DBs in den Dump-Ordner sichern ([ADR 0008](docs/adr/0008-backup.md)) |
+| `uv run tools/dev.py restore-test` | neueste Dumps zur Probe in Wegwerf-Container einspielen und mit live vergleichen |
+| `uv run tools/dev.py restore` | noch nicht umgesetzt |
 
 Übersicht: `uv run tools/dev.py --help`.
 
