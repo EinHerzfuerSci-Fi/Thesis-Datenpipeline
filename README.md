@@ -341,3 +341,13 @@ Konzept: [`docs/adr/0004-logging.md`](docs/adr/0004-logging.md), Metriken und Al
 [`docs/adr/0006-mqtt-ingest.md`](docs/adr/0006-mqtt-ingest.md), Zugriffsschutz des Brokers:
 [`docs/adr/0007-mqtt-zugriff.md`](docs/adr/0007-mqtt-zugriff.md), Zeitserver:
 [`docs/adr/0010-zeitserver.md`](docs/adr/0010-zeitserver.md).
+
+## Abhängigkeiten
+
+Die direkten Abhängigkeiten (Laufzeit sowie die Gruppen `dev` und `notebooks`) mit den
+installierten Versionen und ihren Lizenzen stehen in [DEPENDENCIES.md](DEPENDENCIES.md).
+Die Datei wird erzeugt mit:
+
+```bash
+uv run python tools/abhaengigkeiten.py
+```
