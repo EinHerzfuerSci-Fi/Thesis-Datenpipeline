@@ -224,3 +224,6 @@ data/**
 
 # Flash-Zähler der simulierten Picos (picosim --state-dir)
 .picosim/
+
+.pdf
+.tex
