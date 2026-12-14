@@ -225,5 +225,8 @@ data/**
 # Flash-Zähler der simulierten Picos (picosim --state-dir)
 .picosim/
 
-.pdf
-.tex
+
+# Erzeugte Dokumente und Abbildungen (LaTeX-Entwürfe, Notebook-Grafiken)
+*.pdf
+*.tex
+*.png
